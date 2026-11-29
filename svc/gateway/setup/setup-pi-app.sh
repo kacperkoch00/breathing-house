@@ -76,8 +76,11 @@ install_app() {
   if [[ -n "${SCRIPT_DIR}" && -f "${SCRIPT_DIR}/allow-mqtt-mac.sh" ]]; then
     install -m 755 "${SCRIPT_DIR}/allow-mqtt-mac.sh" /usr/local/sbin/bh-allow-mqtt-mac
   fi
+  if [[ -n "${SCRIPT_DIR}" && -f "${SCRIPT_DIR}/sensor-ap-control.sh" ]]; then
+    install -m 755 "${SCRIPT_DIR}/sensor-ap-control.sh" /usr/local/sbin/bh-sensor-ap
+  fi
   cat > /etc/sudoers.d/breathing-house-gateway <<EOF
-${APP_USER} ALL=(root) NOPASSWD: /usr/local/sbin/bh-allow-mqtt-mac
+${APP_USER} ALL=(root) NOPASSWD: /usr/local/sbin/bh-allow-mqtt-mac, /usr/local/sbin/bh-sensor-ap
 EOF
   chmod 440 /etc/sudoers.d/breathing-house-gateway
 
@@ -100,6 +103,7 @@ Environment=MQTT_HOST=127.0.0.1
 Environment=MQTT_PORT=1883
 Environment=HTTP_HOST=0.0.0.0
 Environment=HTTP_PORT=8090
+EnvironmentFile=-/etc/breathing-house/sensor-ap.env
 ExecStart=${APP_DEST}/.venv/bin/python ${APP_DEST}/heartbeat.py
 Restart=always
 RestartSec=5

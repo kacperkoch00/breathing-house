@@ -111,8 +111,10 @@ copy_to_pi() {
   scp "${SSH_OPTS[@]}" \
     "${SCRIPT_DIR}/setup-pi-mqtt.sh" \
     "${SCRIPT_DIR}/setup-pi-firewall.sh" \
+    "${SCRIPT_DIR}/setup-pi-ap.sh" \
     "${SCRIPT_DIR}/setup-pi-app.sh" \
     "${SCRIPT_DIR}/allow-mqtt-mac.sh" \
+    "${SCRIPT_DIR}/sensor-ap-control.sh" \
     "${PI_USER}@${PI_HOST}:${REMOTE_SETUP}/"
   scp "${SSH_OPTS[@]}" \
     "${APP_DIR}/heartbeat.py" \
@@ -133,7 +135,8 @@ run_setup_on_pi() {
     "sudo -v && \
      sudo bash '${REMOTE_SETUP}/setup-pi-mqtt.sh' && \
      sudo bash '${REMOTE_SETUP}/setup-pi-firewall.sh'${mac_args} && \
-     sudo bash '${REMOTE_SETUP}/setup-pi-app.sh' '${REMOTE_APP_SRC}' '${PI_USER}'"
+     sudo bash '${REMOTE_SETUP}/setup-pi-app.sh' '${REMOTE_APP_SRC}' '${PI_USER}' && \
+     sudo bash '${REMOTE_SETUP}/setup-pi-ap.sh' '${PI_USER}'"
 }
 
 probe_mqtt() {

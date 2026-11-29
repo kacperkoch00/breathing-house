@@ -149,5 +149,295 @@ class PairingHttpTest(unittest.TestCase):
         self.assertEqual(body["error"], "not_found")
 
 
+class SignalAdmitBluezTest(unittest.TestCase):
+    def test_stops_scan_and_retries_in_progress(self):
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import AsyncMock, patch
+
+        import pairing_ble
+
+        events: list[str] = []
+        attempts = 0
+
+        class FakeClient:
+            def __init__(self, address: str, timeout: float = 15.0):
+                self.address = address
+                self.is_connected = False
+
+            async def connect(self):
+                nonlocal attempts
+                attempts += 1
+                events.append(f"connect-{attempts}")
+                if attempts == 1:
+                    raise Exception("[org.bluez.Error.InProgress] Operation already in progress")
+                self.is_connected = True
+
+            async def disconnect(self):
+                self.is_connected = False
+                events.append("disconnect")
+                raise EOFError()
+
+            async def read_gatt_char(self, uuid: str) -> bytes:
+                events.append("read")
+                return b'{"sensorId":"air-0f2c","type":"AIR","wifiMac":"9C:CC:01:A8:0F:2C"}'
+
+            async def write_gatt_char(self, uuid: str, data: bytes, response: bool = True) -> None:
+                events.append(f"write-{data.decode()}")
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = FakeClient
+
+        async def fake_stop() -> bool:
+            events.append("stop-scan")
+            return True
+
+        with patch.dict(sys.modules, {"bleak": fake_bleak}), patch.dict(
+            pairing_ble.os.environ, {}, clear=False
+        ), patch.object(
+            pairing_ble, "_stop_active_scan", side_effect=fake_stop
+        ), patch.object(pairing_ble.asyncio, "sleep", new=AsyncMock()):
+            pairing_ble.os.environ.pop("SENSOR_WIFI_SSID", None)
+            result = asyncio.run(pairing_ble.signal_admit("9C:CC:01:A8:0F:2E"))
+
+        self.assertEqual(result, {"wifiMac": "9C:CC:01:A8:0F:2C"})
+        self.assertEqual(
+            events, ["stop-scan", "connect-1", "connect-2", "read", "write-1", "disconnect"]
+        )
+
+    def test_provisions_ap_credentials_before_admit(self):
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import patch
+
+        import pairing_ble
+
+        writes: list[tuple[str, bytes]] = []
+
+        class FakeClient:
+            def __init__(self, address: str, timeout: float = 15.0):
+                self.is_connected = False
+
+            async def connect(self):
+                self.is_connected = True
+
+            async def disconnect(self):
+                self.is_connected = False
+
+            async def read_gatt_char(self, uuid: str) -> bytes:
+                return b'{"sensorId":"air-0f2c","type":"AIR","wifiMac":"9C:CC:01:A8:0F:2C"}'
+
+            async def write_gatt_char(self, uuid: str, data: bytes, response: bool = True) -> None:
+                writes.append((uuid, data))
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = FakeClient
+
+        env = {
+            "SENSOR_WIFI_SSID": "BreathingHouse-Sensors",
+            "SENSOR_WIFI_PASS": "secret1234",
+            "SENSOR_MQTT_BROKER": "10.42.0.1:1883",
+        }
+        with patch.dict(sys.modules, {"bleak": fake_bleak}), patch.dict(
+            pairing_ble.os.environ, env, clear=False
+        ), patch.object(pairing_ble, "_stop_active_scan", return_value=False):
+            result = asyncio.run(pairing_ble.signal_admit("9C:CC:01:A8:0F:2E"))
+
+        self.assertEqual(result, {"wifiMac": "9C:CC:01:A8:0F:2C"})
+        self.assertEqual(
+            writes,
+            [
+                (pairing_ble.CHAR_WIFI_SSID, b"BreathingHouse-Sensors"),
+                (pairing_ble.CHAR_WIFI_PASS, b"secret1234"),
+                (pairing_ble.CHAR_BROKER, b"10.42.0.1:1883"),
+                (pairing_ble.CHAR_ADMIT, b"1"),
+            ],
+        )
+
+    def test_fails_admit_when_info_missing_wifi_mac(self):
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import patch
+
+        import pairing_ble
+
+        writes: list[tuple[str, bytes]] = []
+
+        class FakeClient:
+            def __init__(self, address: str, timeout: float = 15.0):
+                self.is_connected = False
+
+            async def connect(self):
+                self.is_connected = True
+
+            async def disconnect(self):
+                self.is_connected = False
+
+            async def read_gatt_char(self, uuid: str) -> bytes:
+                return b'{"sensorId":"air-0f2c","type":"AIR"}'
+
+            async def write_gatt_char(self, uuid: str, data: bytes, response: bool = True) -> None:
+                writes.append((uuid, data))
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = FakeClient
+
+        with patch.dict(sys.modules, {"bleak": fake_bleak}), patch.object(
+            pairing_ble, "_stop_active_scan", return_value=False
+        ):
+            with self.assertRaises(pairing_ble.PairingError) as raised:
+                asyncio.run(pairing_ble.signal_admit("9C:CC:01:A8:0F:2E"))
+
+        self.assertEqual(raised.exception.status, 502)
+        self.assertEqual(writes, [])
+
+    def test_fails_admit_when_info_read_fails(self):
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import patch
+
+        import pairing_ble
+
+        writes: list[tuple[str, bytes]] = []
+
+        class FakeClient:
+            def __init__(self, address: str, timeout: float = 15.0):
+                self.is_connected = False
+
+            async def connect(self):
+                self.is_connected = True
+
+            async def disconnect(self):
+                self.is_connected = False
+
+            async def read_gatt_char(self, uuid: str) -> bytes:
+                raise RuntimeError("gatt read failed")
+
+            async def write_gatt_char(self, uuid: str, data: bytes, response: bool = True) -> None:
+                writes.append((uuid, data))
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = FakeClient
+
+        with patch.dict(sys.modules, {"bleak": fake_bleak}), patch.object(
+            pairing_ble, "_stop_active_scan", return_value=False
+        ):
+            with self.assertRaises(pairing_ble.PairingError) as raised:
+                asyncio.run(pairing_ble.signal_admit("9C:CC:01:A8:0F:2E"))
+
+        self.assertEqual(raised.exception.status, 502)
+        self.assertEqual(writes, [])
+
+    def test_reuses_discovered_device_and_retries_timeout(self):
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import AsyncMock, patch
+
+        import pairing_ble
+
+        fake_device = object()
+        seen_targets: list[object] = []
+        attempts = 0
+
+        class FakeClient:
+            def __init__(self, target: object, timeout: float = 10.0):
+                seen_targets.append(target)
+                self.is_connected = False
+
+            async def connect(self):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise TimeoutError()
+                self.is_connected = True
+
+            async def disconnect(self):
+                self.is_connected = False
+
+            async def read_gatt_char(self, uuid: str) -> bytes:
+                return b'{"sensorId":"air-0f2c","type":"AIR","wifiMac":"9C:CC:01:A8:0F:2C"}'
+
+            async def write_gatt_char(self, uuid: str, data: bytes, response: bool = True) -> None:
+                pass
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = FakeClient
+
+        with patch.dict(sys.modules, {"bleak": fake_bleak}), patch.dict(
+            pairing_ble._discovered_devices,
+            {"9C:CC:01:A8:0F:2E": fake_device},
+            clear=True,
+        ), patch.object(pairing_ble, "_stop_active_scan", return_value=False), patch.object(
+            pairing_ble.asyncio, "sleep", new=AsyncMock()
+        ):
+            result = asyncio.run(pairing_ble.signal_admit("9C:CC:01:A8:0F:2E"))
+
+        self.assertEqual(result, {"wifiMac": "9C:CC:01:A8:0F:2C"})
+        self.assertEqual(seen_targets, [fake_device, fake_device])
+
+    def test_pauses_and_resumes_sensor_ap_even_on_failure(self):
+        import asyncio
+        import sys
+        import types
+        from unittest.mock import AsyncMock, patch
+
+        import pairing_ble
+
+        events: list[str] = []
+
+        class FakeClient:
+            def __init__(self, target: object, timeout: float = 10.0):
+                self.is_connected = False
+
+            async def connect(self):
+                events.append("connect")
+                raise TimeoutError()
+
+            async def disconnect(self):
+                self.is_connected = False
+
+        fake_bleak = types.ModuleType("bleak")
+        fake_bleak.BleakClient = FakeClient
+
+        def fake_pause() -> bool:
+            events.append("pause-ap")
+            return True
+
+        def fake_resume() -> None:
+            events.append("resume-ap")
+
+        def fake_cancel(addr: str) -> None:
+            events.append(f"cancel-{addr}")
+
+        with patch.dict(sys.modules, {"bleak": fake_bleak}), patch.object(
+            pairing_ble, "_stop_active_scan", return_value=False
+        ), patch.object(
+            pairing_ble, "_pause_sensor_ap", side_effect=fake_pause
+        ), patch.object(
+            pairing_ble, "_resume_sensor_ap", side_effect=fake_resume
+        ), patch.object(
+            pairing_ble, "_cancel_bluez_connect", side_effect=fake_cancel
+        ), patch.object(pairing_ble.asyncio, "sleep", new=AsyncMock()):
+            with self.assertRaises(pairing_ble.PairingError):
+                asyncio.run(pairing_ble.signal_admit("9C:CC:01:A8:0F:2E"))
+
+        self.assertEqual(
+            events,
+            [
+                "pause-ap",
+                "connect",
+                "cancel-9C:CC:01:A8:0F:2E",
+                "connect",
+                "cancel-9C:CC:01:A8:0F:2E",
+                "resume-ap",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
