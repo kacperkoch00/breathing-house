@@ -29,6 +29,11 @@ spec:
             - name: mqtt
               containerPort: 1883
               protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: mqtt
+            initialDelaySeconds: 2
+            periodSeconds: 5
           volumeMounts:
             - name: config
               mountPath: /mosquitto/config/mosquitto.conf
