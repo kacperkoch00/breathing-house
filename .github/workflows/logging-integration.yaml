@@ -22,6 +22,12 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@v5
 
+      - name: Unload host Mosquitto AppArmor profile
+        run: |
+          if [ -f /etc/apparmor.d/mosquitto ] && sudo grep -Eq '^mosquitto \(' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+            sudo apparmor_parser -R /etc/apparmor.d/mosquitto
+          fi
+
       - name: Create Kind configuration
         run: |
           cat > /tmp/kind-config.yaml <<'EOF'
