@@ -63,7 +63,8 @@ svc/                         Service source code
   home-api/                  Frontend-facing API/BFF for room history and alerts
   home-dashboard/            Static Vite/React start page
   sensors-data-collector/    MQTT → Kafka collector
-  gateway/                   Raspberry Pi MQTT broker setup
+  gateway/                   Raspberry Pi MQTT broker, BLE pairing, and sensor AP setup
+  sensors/air-sensor/        ESP32-C3-Zero air sensor firmware (BLE pairing + MQTT)
 deploy/helm/                 One Helm chart per deployable service (+ mqtt-broker)
 deploy/k8s/                  Plain Kubernetes manifests (Kafka, Postgres)
 deploy/observability/        Loki, Alloy, Prometheus, and Grafana Helm values

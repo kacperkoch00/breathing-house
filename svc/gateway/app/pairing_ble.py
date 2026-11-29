@@ -1,12 +1,16 @@
 """BLE scan + GATT admit for Breathing House pairing.
 
 Firmware in pairing mode must advertise SERVICE_UUID. Service data is UTF-8
-`TYPE:sensorId` (TYPE is AIR, ROOM, OPENING, or PRESENCE). Sensors talk only
-to the Pi; no Wi-Fi password or broker settings are sent.
+`TYPE:sensorId` (TYPE is AIR, ROOM, OPENING, or PRESENCE). When the Pi runs a
+private sensor AP (`SENSOR_WIFI_SSID` / `SENSOR_WIFI_PASS` / `SENSOR_MQTT_BROKER`),
+admit provisions those settings over GATT before writing admit.
 
 GATT (all under SERVICE_UUID):
 
     f0b10001  read   JSON {"sensorId","type","wifiMac"}
+    f0b10002  write  (optional) sensor AP Wi-Fi SSID (UTF-8)
+    f0b10003  write  (optional) sensor AP Wi-Fi password (UTF-8)
+    f0b10004  write  (optional) MQTT broker host:port (UTF-8, e.g. 10.42.0.1:1883)
     f0b10005  write  "1" when the user admits the board
 """
 
@@ -24,6 +28,9 @@ from typing import Any, Callable
 
 SERVICE_UUID = "f0b10000-4e00-40b1-8000-00805f9b34fb"
 CHAR_INFO = "f0b10001-4e00-40b1-8000-00805f9b34fb"
+CHAR_WIFI_SSID = "f0b10002-4e00-40b1-8000-00805f9b34fb"
+CHAR_WIFI_PASS = "f0b10003-4e00-40b1-8000-00805f9b34fb"
+CHAR_BROKER = "f0b10004-4e00-40b1-8000-00805f9b34fb"
 CHAR_ADMIT = "f0b10005-4e00-40b1-8000-00805f9b34fb"
 # Windows laptop radios often cannot advertise a connectable GATT server.
 # The desktop simulator falls back to this manufacturer section.
@@ -33,6 +40,7 @@ SENSOR_TYPES = ("AIR", "ROOM", "OPENING", "PRESENCE")
 _MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
 
 ALLOW_MQTT_MAC = os.environ.get("ALLOW_MQTT_MAC", "/usr/local/sbin/bh-allow-mqtt-mac")
+SENSOR_AP_CONTROL = os.environ.get("SENSOR_AP_CONTROL", "/usr/local/sbin/bh-sensor-ap")
 ADMIT_TIMEOUT = float(os.environ.get("ADMIT_TIMEOUT", "30"))
 
 log = logging.getLogger("gateway.pairing")
@@ -177,8 +185,10 @@ def candidate_from_bleak(device: Any, adv: Any) -> dict[str, Any] | None:
 
 _loop: asyncio.AbstractEventLoop | None = None
 _loop_thread: threading.Thread | None = None
-_scan_future: asyncio.Future[None] | None = None
+_scan_future: Any = None
+_scan_task: asyncio.Task[None] | None = None
 _loop_lock = threading.Lock()
+_discovered_devices: dict[str, Any] = {}
 
 
 def _ensure_loop() -> asyncio.AbstractEventLoop:
@@ -204,12 +214,35 @@ def _submit(coro: Any) -> Any:
     return asyncio.run_coroutine_threadsafe(coro, loop)
 
 
+async def _stop_active_scan() -> bool:
+    """Cancel any running BLE scan and wait until scanner.stop() finishes."""
+    global _scan_task
+    task = _scan_task
+    if task is None:
+        return False
+    _scan_task = None
+    if not task.done():
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+        return True
+    return False
+
+
 def cancel_scan() -> None:
     global _scan_future
-    if _scan_future is None:
+    if _scan_future is None and _scan_task is None:
         return
-    _scan_future.cancel()
-    _scan_future = None
+    if _scan_future is not None:
+        _scan_future.cancel()
+        _scan_future = None
+    if _loop is not None:
+        try:
+            _submit(_stop_active_scan()).result(timeout=5)
+        except Exception:
+            pass
 
 
 def start_scan(deadline: float, on_candidate: OnCandidate, on_error: OnError) -> None:
@@ -224,6 +257,8 @@ def start_scan(deadline: float, on_candidate: OnCandidate, on_error: OnError) ->
 
 
 async def _scan_until(deadline: float, on_candidate: OnCandidate, on_error: OnError) -> None:
+    global _scan_task
+    _scan_task = asyncio.current_task()
     try:
         from bleak import BleakScanner
     except ImportError as exc:
@@ -231,11 +266,14 @@ async def _scan_until(deadline: float, on_candidate: OnCandidate, on_error: OnEr
         raise PairingError(503, "ble_unavailable", "bleak is not installed") from exc
 
     probed: set[str] = set()
+    probe_tasks: set[asyncio.Task[None]] = set()
+    _discovered_devices.clear()
 
     async def _publish(address: str, parsed: dict[str, Any]) -> None:
         if address not in probed:
             probed.add(address)
-            if not parsed.get("beacon"):
+            # Only open a GATT connection during scan when the advert lacked type/id (Windows).
+            if not parsed.get("beacon") and not (parsed.get("sensorId") and parsed.get("type")):
                 parsed = await _fill_from_gatt(address, parsed)
         on_candidate(parsed)
 
@@ -243,7 +281,11 @@ async def _scan_until(deadline: float, on_candidate: OnCandidate, on_error: OnEr
         parsed = candidate_from_bleak(device, adv)
         if parsed is None:
             return
-        asyncio.get_running_loop().create_task(_publish(device.address.upper(), parsed))
+        addr = device.address.upper()
+        _discovered_devices[addr] = device
+        task = asyncio.get_running_loop().create_task(_publish(addr, parsed))
+        probe_tasks.add(task)
+        task.add_done_callback(probe_tasks.discard)
 
     # Do not pass service_uuids to BlueZ: Windows often omits the 128-bit UUID
     # from the 31-byte packet, and the OS filter would hide the device.
@@ -258,10 +300,99 @@ async def _scan_until(deadline: float, on_candidate: OnCandidate, on_error: OnEr
         log.warning("BLE scan failed: %s", exc)
         on_error(str(exc))
     finally:
+        for task in list(probe_tasks):
+            task.cancel()
+        if probe_tasks:
+            await asyncio.gather(*probe_tasks, return_exceptions=True)
         try:
             await scanner.stop()
         except Exception:
             pass
+        if _scan_task is asyncio.current_task():
+            _scan_task = None
+
+
+def _ap_config() -> dict[str, str]:
+    ssid = os.environ.get("SENSOR_WIFI_SSID", "").strip()
+    if not ssid:
+        return {}
+    return {
+        "ssid": ssid,
+        "pass": os.environ.get("SENSOR_WIFI_PASS", "").strip(),
+        "broker": os.environ.get("SENSOR_MQTT_BROKER", "").strip(),
+    }
+
+
+async def _write_ap_config(client: Any, ble_address: str) -> None:
+    cfg = _ap_config()
+    if not cfg:
+        return
+    services = getattr(client, "services", None)
+    if services is not None and services.get_characteristic(CHAR_WIFI_SSID) is None:
+        log.info("device %s has no Wi-Fi provisioning chars; skipping AP config", ble_address)
+        return
+    await client.write_gatt_char(CHAR_WIFI_SSID, cfg["ssid"].encode("utf-8"), response=True)
+    if cfg["pass"]:
+        await client.write_gatt_char(CHAR_WIFI_PASS, cfg["pass"].encode("utf-8"), response=True)
+    if cfg["broker"]:
+        await client.write_gatt_char(CHAR_BROKER, cfg["broker"].encode("utf-8"), response=True)
+    log.info("GATT provisioned %s (ssid=%s broker=%s)", ble_address, cfg["ssid"], cfg["broker"])
+
+
+def _pause_sensor_ap() -> bool:
+    if not _ap_config() or not os.path.exists(SENSOR_AP_CONTROL):
+        return False
+    try:
+        completed = subprocess.run(
+            ["sudo", "-n", SENSOR_AP_CONTROL, "pause"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception as exc:
+        log.warning("could not pause sensor AP before BLE admit: %s", exc)
+        return False
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "pause failed").strip()
+        log.warning("sensor AP pause failed (%s); continuing BLE admit", detail)
+        return False
+    paused = completed.stdout.strip() == "paused"
+    if paused:
+        log.info("paused sensor AP during BLE admit")
+    return paused
+
+
+def _resume_sensor_ap() -> None:
+    try:
+        completed = subprocess.run(
+            ["sudo", "-n", SENSOR_AP_CONTROL, "resume"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except Exception as exc:
+        log.warning("could not resume sensor AP after BLE admit: %s", exc)
+        return
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "resume failed").strip()
+        log.warning("sensor AP resume failed: %s", detail)
+    else:
+        log.info("resumed sensor AP after BLE admit")
+
+
+def _cancel_bluez_connect(ble_address: str) -> None:
+    try:
+        subprocess.run(
+            ["bluetoothctl", "disconnect", ble_address],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        pass
 
 
 async def signal_admit(ble_address: str) -> dict[str, str]:
@@ -270,23 +401,71 @@ async def signal_admit(ble_address: str) -> dict[str, str]:
     except ImportError as exc:
         raise PairingError(503, "ble_unavailable", "bleak is not installed") from exc
 
+    # BlueZ rejects GATT connects with InProgress while discovery is active, and
+    # combo Wi-Fi/BLE radios (Pi 5) benefit from a brief settle after StopDiscovery.
+    if await _stop_active_scan():
+        await asyncio.sleep(0.5)
+
+    # On Pi combo radios (CYW43455), an active 2.4 GHz SoftAP starves BLE
+    # LE Create Connection. Pause hostapd for the ~2 s GATT admit exchange.
+    ap_paused = await asyncio.to_thread(_pause_sensor_ap)
+    if ap_paused:
+        await asyncio.sleep(0.3)
+
+    addr_key = ble_address.upper()
+    last_exc: Exception | None = None
     try:
-        async with BleakClient(ble_address, timeout=15.0) as client:
-            wifi_mac = ble_address
+        for attempt in range(2):
+            # Reuse the BLEDevice captured during scan so Bleak skips a redundant
+            # find_device_by_address scan immediately before Device1.Connect().
+            target = _discovered_devices.get(addr_key) or ble_address
+            client = BleakClient(target, timeout=10.0)
             try:
+                await client.connect()
                 raw = await client.read_gatt_char(CHAR_INFO)
                 info = json.loads(raw.decode("utf-8"))
-                if isinstance(info, dict) and info.get("wifiMac"):
-                    wifi_mac = normalize_mac(str(info["wifiMac"]))
+                if not isinstance(info, dict) or not info.get("wifiMac"):
+                    raise PairingError(502, "admit_failed", "GATT info missing wifiMac")
+                wifi_mac = normalize_mac(str(info["wifiMac"]))
+                await _write_ap_config(client, ble_address)
+                await client.write_gatt_char(CHAR_ADMIT, b"1", response=True)
+                log.info("GATT admit written to %s (wifiMac=%s)", ble_address, wifi_mac)
+                return {"wifiMac": wifi_mac}
+            except PairingError:
+                raise
             except Exception as exc:
-                log.info("GATT info read failed (%s); using BLE address as wifi MAC", exc)
-                wifi_mac = normalize_mac(ble_address)
-            await client.write_gatt_char(CHAR_ADMIT, b"1", response=True)
-            return {"wifiMac": wifi_mac}
-    except PairingError:
-        raise
-    except Exception as exc:
-        raise PairingError(502, "admit_failed", f"GATT admit failed: {exc}") from exc
+                last_exc = exc
+                err_text = str(exc)
+                if isinstance(exc, TimeoutError):
+                    await asyncio.to_thread(_cancel_bluez_connect, ble_address)
+                stale_object = any(
+                    token in err_text for token in ("not found", "UnknownObject", "DoesNotExist")
+                )
+                retryable = isinstance(exc, TimeoutError) or "InProgress" in err_text or stale_object
+                if attempt == 0 and retryable:
+                    if stale_object:
+                        _discovered_devices.pop(addr_key, None)
+                    log.info(
+                        "GATT admit to %s hit %s; retrying after 0.5s",
+                        ble_address,
+                        f"{type(exc).__name__}: {err_text}" if err_text else type(exc).__name__,
+                    )
+                    await asyncio.sleep(0.5)
+                    continue
+                detail = f"{type(exc).__name__}: {err_text}" if err_text else type(exc).__name__
+                log.exception("GATT admit to %s failed: %s", ble_address, detail)
+                raise PairingError(502, "admit_failed", f"GATT admit failed: {detail}") from exc
+            finally:
+                try:
+                    if client.is_connected:
+                        await client.disconnect()
+                except Exception as exc:
+                    log.info("GATT disconnect cleanup (%s: %s)", type(exc).__name__, exc)
+        detail = f"{type(last_exc).__name__}: {last_exc}" if last_exc and str(last_exc) else type(last_exc).__name__
+        raise PairingError(502, "admit_failed", f"GATT admit failed: {detail}")
+    finally:
+        if ap_paused:
+            _resume_sensor_ap()
 
 
 def admit_device(ble_address: str, wifi_mac: str | None = None) -> dict[str, str]:
@@ -300,7 +479,9 @@ def admit_device(ble_address: str, wifi_mac: str | None = None) -> dict[str, str
     except PairingError:
         raise
     except Exception as exc:
-        raise PairingError(502, "admit_failed", f"GATT admit failed: {exc}") from exc
+        detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        log.exception("admit_device(%s) failed: %s", ble_address, detail)
+        raise PairingError(502, "admit_failed", f"GATT admit failed: {detail}") from exc
     allow_wifi_mac(result["wifiMac"])
     return result
 

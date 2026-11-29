@@ -150,4 +150,22 @@ class SensorDataConsumerTest {
         verify(messageChannel).send(msgCaptor.capture());
         assertEquals("{\"test\":1}", msgCaptor.getValue().getPayload());
     }
+
+    @Test
+    void shouldSwallowChannelDispatchExceptionsSoSubscriptionSurvives() {
+        when(hiveMqClient.connect()).thenReturn(CompletableFuture.completedFuture(mock(Mqtt5ConnAck.class)));
+        when(messageChannel.send(any())).thenThrow(new RuntimeException("no subscribers"));
+        sensorDataConsumer.startMqttSubscription();
+
+        ArgumentCaptor<Consumer<Mqtt5Publish>> callbackCaptor = ArgumentCaptor.captor();
+        verify(hiveMqClient).publishes(eq(MqttGlobalPublishFilter.ALL), callbackCaptor.capture());
+
+        Mqtt5Publish mockPublish = mock(Mqtt5Publish.class);
+        when(mockPublish.getPayloadAsBytes()).thenReturn("{\"test\":1}".getBytes(StandardCharsets.UTF_8));
+        when(mockPublish.getTopic()).thenReturn(MqttTopic.of("home/sensors/air"));
+
+        callbackCaptor.getValue().accept(mockPublish);
+
+        verify(messageChannel).send(any());
+    }
 }

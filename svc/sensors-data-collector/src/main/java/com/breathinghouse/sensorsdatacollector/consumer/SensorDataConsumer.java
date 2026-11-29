@@ -6,9 +6,10 @@ import com.hivemq.client.mqtt.mqtt5.Mqtt5AsyncClient;
 import com.hivemq.client.mqtt.mqtt5.lifecycle.Mqtt5ClientConnectedContext;
 import com.hivemq.client.mqtt.mqtt5.message.subscribe.Mqtt5Subscribe;
 import com.hivemq.client.mqtt.mqtt5.message.subscribe.Mqtt5Subscription;
-import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.stereotype.Component;
@@ -36,7 +37,7 @@ public class SensorDataConsumer {
         this.hiveMqClient = hiveMqClient;
     }
 
-    @PostConstruct
+    @EventListener(ApplicationReadyEvent.class)
     public void startMqttSubscription() {
         log.debug("Initiating non-blocking background connection to the broker...");
 
@@ -75,11 +76,17 @@ public class SensorDataConsumer {
                     StandardCharsets.UTF_8
             );
 
-            mqttInputChannel.send(
-                    MessageBuilder.withPayload(payload)
-                            .setHeader("mqtt_topic", topic)
-                            .build()
-            );
+            try {
+                mqttInputChannel.send(
+                        MessageBuilder.withPayload(payload)
+                                .setHeader("mqtt_topic", topic)
+                                .build()
+                );
+            } catch (Exception ex) {
+                // Keep exceptions from escaping into HiveMQ's RxJava subscriber,
+                // which would otherwise terminate the publish subscription permanently.
+                log.error("Failed to dispatch MQTT message on topic '{}': {}", topic, ex.getMessage(), ex);
+            }
         });
     }
 
