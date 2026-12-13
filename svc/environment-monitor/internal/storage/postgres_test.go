@@ -28,6 +28,7 @@ type fakeStoredReading struct {
 // transactional rollback and the SQL semantics the service relies on.
 type fakeDB struct {
 	sensors  map[string]*fakeSensor
+	unpaired map[string]bool
 	readings []fakeStoredReading
 	offsets  map[int64]bool
 
@@ -36,7 +37,11 @@ type fakeDB struct {
 }
 
 func newFakeDB() *fakeDB {
-	return &fakeDB{sensors: map[string]*fakeSensor{}, offsets: map[int64]bool{}}
+	return &fakeDB{
+		sensors:  map[string]*fakeSensor{},
+		unpaired: map[string]bool{},
+		offsets:  map[int64]bool{},
+	}
 }
 
 func (db *fakeDB) snapshot() *fakeDB {
@@ -49,6 +54,9 @@ func (db *fakeDB) snapshot() *fakeDB {
 	for k, v := range db.offsets {
 		cp.offsets[k] = v
 	}
+	for k, v := range db.unpaired {
+		cp.unpaired[k] = v
+	}
 	return cp
 }
 
@@ -56,6 +64,7 @@ func (db *fakeDB) restore(from *fakeDB) {
 	db.sensors = from.sensors
 	db.readings = from.readings
 	db.offsets = from.offsets
+	db.unpaired = from.unpaired
 }
 
 func (db *fakeDB) inTx(ctx context.Context, fn func(executor) error) error {
@@ -76,6 +85,9 @@ func (db *fakeDB) Exec(_ context.Context, sql string, args ...any) (pgconn.Comma
 	switch sql {
 	case upsertSensorSQL:
 		id := args[0].(string)
+		if db.unpaired[id] {
+			return pgconn.NewCommandTag("INSERT 0 0"), nil
+		}
 		if _, ok := db.sensors[id]; !ok {
 			db.sensors[id] = &fakeSensor{displayName: id}
 		}
@@ -181,6 +193,27 @@ func TestUpsertSensorSQLNeverUpdates(t *testing.T) {
 	}
 	if !strings.Contains(upsertSensorSQL, "ON CONFLICT (sensor_id) DO NOTHING") {
 		t.Fatalf("upsertSensorSQL must be ON CONFLICT DO NOTHING:\n%s", upsertSensorSQL)
+	}
+	if !strings.Contains(upsertSensorSQL, "home_api.unpaired_sensor") {
+		t.Fatalf("upsertSensorSQL must skip unpaired sensors:\n%s", upsertSensorSQL)
+	}
+}
+
+func TestInsertReadingSkipsUnpairedSensor(t *testing.T) {
+	db := newFakeDB()
+	db.unpaired["sensor-1"] = true
+
+	if err := newPool(db).InsertReading(context.Background(), v2Reading("sensor-1", 1)); err != nil {
+		t.Fatalf("InsertReading() error = %v", err)
+	}
+	if _, ok := db.sensors["sensor-1"]; ok {
+		t.Fatal("unpaired sensor was registered")
+	}
+	if len(db.readings) != 1 {
+		t.Fatalf("readings = %d, want 1", len(db.readings))
+	}
+	if got := db.readings[0].roomID; got != nil {
+		t.Fatalf("room_id = %q, want NULL", *got)
 	}
 }
 

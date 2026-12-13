@@ -39,6 +39,7 @@ public class SensorService {
 
     @Transactional
     public PairResult pair(String sensorId, String displayName) {
+        sensorRepository.forgetUnpaired(sensorId);
         return sensorRepository.findById(sensorId)
                 .map(existing -> new PairResult(existing, false))
                 .orElseGet(() -> {
@@ -52,6 +53,7 @@ public class SensorService {
     public void unpair(String sensorId) {
         Optional<String> roomId = requireCurrentRoom(sensorId);
         roomId.ifPresent(previous -> alertHandler.onSensorLeftRoom(sensorId, previous, null));
+        sensorRepository.rememberUnpaired(sensorId, clock.instant());
         sensorRepository.delete(sensorId);
     }
 

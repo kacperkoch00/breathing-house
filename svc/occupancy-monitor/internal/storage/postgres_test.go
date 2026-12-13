@@ -28,6 +28,7 @@ type fakeDB struct {
 	sensors  map[string]fakeSensor
 	events   []eventRow
 	seen     map[fakeEventKey]bool
+	unpaired map[string]bool
 	failStep string
 	commits  int
 	rollback int
@@ -72,6 +73,9 @@ func (t *fakeTx) lookup(sensorID string) (fakeSensor, bool) {
 func (t *fakeTx) UpsertSensor(_ context.Context, sensorID string) error {
 	if t.db.failStep == "upsert" {
 		return errors.New("upsert failed")
+	}
+	if t.db.unpaired[sensorID] {
+		return nil
 	}
 	if _, ok := t.lookup(sensorID); ok {
 		return nil
@@ -188,6 +192,22 @@ func TestPersistEventV2RegistersUnknownSensor(t *testing.T) {
 	row := db.events[0]
 	requireStringPtr(t, "sensor_id", row.SensorID, str("presence-1"))
 	requireStringPtr(t, "room_id", row.RoomID, nil)
+}
+
+func TestPersistEventSkipsUnpairedSensor(t *testing.T) {
+	db := newFakeDB()
+	db.unpaired = map[string]bool{"presence-1": true}
+
+	if err := persistEvent(context.Background(), db, v2Event("presence-1", 1)); err != nil {
+		t.Fatalf("persistEvent() error = %v", err)
+	}
+	if _, ok := db.sensors["presence-1"]; ok {
+		t.Fatal("unpaired sensor was registered")
+	}
+	if len(db.events) != 1 {
+		t.Fatalf("events = %d, want 1", len(db.events))
+	}
+	requireStringPtr(t, "room_id", db.events[0].RoomID, nil)
 }
 
 func TestPersistEventPreservesExistingDisplayName(t *testing.T) {
@@ -318,6 +338,9 @@ func TestSQLShape(t *testing.T) {
 	}
 	if strings.Contains(strings.ToUpper(upsertSensorSQL), "DO UPDATE") {
 		t.Fatal("sensor upsert must never overwrite existing rows")
+	}
+	if !strings.Contains(upsertSensorSQL, "home_api.unpaired_sensor") {
+		t.Fatal("sensor upsert must skip unpaired sensors")
 	}
 	if !strings.Contains(insertEventSQL, "ON CONFLICT (kafka_topic, kafka_partition, kafka_offset)") {
 		t.Fatal("event insert must be idempotent on kafka offset")

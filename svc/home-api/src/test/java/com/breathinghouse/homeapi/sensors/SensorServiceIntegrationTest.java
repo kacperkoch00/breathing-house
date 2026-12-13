@@ -166,7 +166,28 @@ class SensorServiceIntegrationTest {
                 .isInstanceOf(SensorNotFoundException.class);
         assertThat(sensorService.listSensors()).isEmpty();
         assertThat(co2In("room-a")).containsExactly(700.0);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM home_api.unpaired_sensor WHERE sensor_id = 'air-1'", Integer.class))
+                .isEqualTo(1);
         verify(alertHandler).onSensorLeftRoom("air-1", "room-a", null);
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void pairAfterUnpairPutsTheSensorBack() {
+        try {
+            sensorService.unpair("air-1");
+
+            PairResult again = sensorService.pair("air-1", null);
+
+            assertThat(again.created()).isTrue();
+            assertThat(sensorService.listSensors()).extracting(SensorSummary::sensorId).containsExactly("air-1");
+            assertThat(jdbc.queryForObject(
+                    "SELECT count(*) FROM home_api.unpaired_sensor WHERE sensor_id = 'air-1'", Integer.class))
+                    .isZero();
+        } finally {
+            deleteAll();
+        }
     }
 
     @Test
@@ -225,6 +246,7 @@ class SensorServiceIntegrationTest {
     }
 
     private void deleteAll() {
+        jdbc.update("DELETE FROM home_api.unpaired_sensor");
         jdbc.update("DELETE FROM home_api.sensor");
         jdbc.update("DELETE FROM home_api.room");
         jdbc.update("DELETE FROM environment.environment_reading");

@@ -1,5 +1,6 @@
 -- Shared init for local/CI Postgres. Also embedded in deploy/k8s/postgres.yaml.
--- Fresh installs match the post-V5 shape (sensor_id only). Existing DBs are upgraded by Flyway V4/V5.
+-- Fresh installs match the post-V6 shape (sensor_id only, plus unpaired_sensor).
+-- Existing DBs are upgraded by Flyway V4/V5/V6.
 CREATE SCHEMA IF NOT EXISTS environment;
 CREATE SCHEMA IF NOT EXISTS occupancy;
 CREATE SCHEMA IF NOT EXISTS home_api;
@@ -27,6 +28,11 @@ CREATE TABLE IF NOT EXISTS home_api.sensor (
 
 CREATE INDEX IF NOT EXISTS sensor_room_id_sensor_id_idx
   ON home_api.sensor (room_id, sensor_id);
+
+CREATE TABLE IF NOT EXISTS home_api.unpaired_sensor (
+  sensor_id TEXT PRIMARY KEY,
+  unpaired_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS environment.environment_reading (
   id BIGSERIAL PRIMARY KEY,
