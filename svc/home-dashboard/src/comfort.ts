@@ -65,6 +65,45 @@ export function co2Band(co2: number | null | undefined): ComfortBand {
   return 'bad'
 }
 
+export interface MetricChartScale {
+  /** Smallest y-axis span, so a flat series stays a line instead of filling the plot. */
+  minSpan: number
+  /** Good range from the band functions above. Null when shading would cover the whole plot. */
+  comfortBand: { min: number; max: number } | null
+  comfortLabel: string | null
+  /** Min–max movement smaller than this is described as steady. */
+  steadyWithin: number
+}
+
+/** Axis scale for the room trend chart. Bounds match the "good" branches above. */
+export function metricChartScale(
+  metric: 'temperature' | 'humidity' | 'co2',
+): MetricChartScale {
+  switch (metric) {
+    case 'temperature':
+      return {
+        minSpan: 8,
+        comfortBand: { min: 20, max: 23 },
+        comfortLabel: 'Comfortable 20–23°C',
+        steadyWithin: 0.2,
+      }
+    case 'humidity':
+      return {
+        minSpan: 40,
+        comfortBand: { min: 40, max: 60 },
+        comfortLabel: 'Comfortable 40–60%',
+        steadyWithin: 1,
+      }
+    case 'co2':
+      return {
+        minSpan: 200,
+        comfortBand: null,
+        comfortLabel: null,
+        steadyWithin: 30,
+      }
+  }
+}
+
 export function bandLabel(band: ComfortBand): string {
   switch (band) {
     case 'good':

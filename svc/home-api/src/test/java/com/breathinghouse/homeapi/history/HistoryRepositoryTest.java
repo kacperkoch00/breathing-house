@@ -176,6 +176,46 @@ class HistoryRepositoryTest {
     }
 
     @Test
+    void trendBucketsFiveMinutesAndWeightsEachSensorOnce() {
+        insertReading("living-room", "air-fast", "2026-10-03T08:00:10Z", 20.0, 40.0, 400.0);
+        insertReading("living-room", "air-fast", "2026-10-03T08:00:20Z", 22.0, 42.0, 500.0);
+        insertReading("living-room", "air-slow", "2026-10-03T08:01:00Z", 30.0, 60.0, 800.0);
+        insertReading("living-room", "air-fast", "2026-10-03T08:05:10Z", 10.0, 30.0, 450.0);
+        insertReading("living-room", "air-fast", "2026-10-03T07:59:50Z", 99.0, 99.0, 999.0);
+
+        EnvironmentTrendResponse trend = historyRepository.findEnvironmentTrend(
+                "living-room",
+                null,
+                Instant.parse("2026-10-03T08:00:00Z"),
+                Instant.parse("2026-10-03T09:00:00Z"));
+
+        assertThat(trend.bucketSeconds()).isEqualTo(300);
+        assertThat(trend.items()).hasSize(2);
+        assertThat(trend.items().get(0).observedAt()).isEqualTo(Instant.parse("2026-10-03T08:00:00Z"));
+        assertThat(trend.items().get(0).temperature()).isEqualTo(25.5);
+        assertThat(trend.items().get(0).humidity()).isEqualTo(50.5);
+        assertThat(trend.items().get(0).co2()).isEqualTo(625.0);
+        assertThat(trend.items().get(1).observedAt()).isEqualTo(Instant.parse("2026-10-03T08:05:00Z"));
+        assertThat(trend.items().get(1).temperature()).isEqualTo(10.0);
+    }
+
+    @Test
+    void trendSensorFilterKeepsOneDevice() {
+        insertReading("living-room", "air-fast", "2026-10-03T08:00:10Z", 20.0, null, null);
+        insertReading("living-room", "air-fast", "2026-10-03T08:00:20Z", 22.0, null, null);
+        insertReading("living-room", "air-slow", "2026-10-03T08:01:00Z", 30.0, null, null);
+
+        EnvironmentTrendResponse trend = historyRepository.findEnvironmentTrend(
+                "living-room",
+                "air-fast",
+                Instant.parse("2026-10-03T08:00:00Z"),
+                null);
+
+        assertThat(trend.items()).hasSize(1);
+        assertThat(trend.items().getFirst().temperature()).isEqualTo(21.0);
+    }
+
+    @Test
     void isReadyWhenTablesExist() {
         assertThat(historyRepository.isReady()).isTrue();
     }
@@ -206,6 +246,29 @@ class HistoryRepositoryTest {
                 Instant.parse(observedAt),
                 Instant.parse(observedAt).plusSeconds(1),
                 Instant.parse(observedAt).plusSeconds(2));
+    }
+
+    private void insertReading(
+            String roomId,
+            String sensorId,
+            String observedAt,
+            Double temperature,
+            Double humidity,
+            Double co2) {
+        jdbcTemplate.update("""
+                INSERT INTO environment.environment_reading (
+                  room_id, sensor_id, sensor_type, temperature, humidity, co2,
+                  observed_at, received_at, ingested_at
+                ) VALUES (?, ?, 'AIR', ?, ?, ?, ?, ?, ?)
+                """,
+                roomId,
+                sensorId,
+                temperature,
+                humidity,
+                co2,
+                Instant.parse(observedAt),
+                Instant.parse(observedAt),
+                Instant.parse(observedAt));
     }
 
     private void insertOccupancy(

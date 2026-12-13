@@ -16,6 +16,9 @@ import java.util.List;
 @Repository
 public class HistoryRepository {
 
+    /** Room trend resolution. Short enough to see a CO₂ rise, coarse enough for a day of USB samples. */
+    public static final int TREND_BUCKET_SECONDS = 300;
+
     private static final RowMapper<EnvironmentReading> ENVIRONMENT_READING_MAPPER = (rs, rowNum) ->
             new EnvironmentReading(
                     rs.getLong("id"),
@@ -89,6 +92,63 @@ public class HistoryRepository {
 
         List<EnvironmentReading> rows = jdbc.query(sql.toString(), params, ENVIRONMENT_READING_MAPPER);
         return toPage(rows, limit, offset);
+    }
+
+    /**
+     * Five-minute averages over {@code [from, to]}, oldest first.
+     * Each sensor is averaged inside the bucket, then those sensor averages are averaged,
+     * so a sensor that publishes every 2 seconds does not drown out one that publishes hourly.
+     */
+    public EnvironmentTrendResponse findEnvironmentTrend(
+            String roomId,
+            String sensorId,
+            Instant from,
+            Instant to) {
+        // Literal, not a bind parameter: H2 and Postgres only treat the SELECT and GROUP BY
+        // expressions as the same column when the text matches.
+        String bucketEpoch = "floor(extract(epoch FROM observed_at) / "
+                + TREND_BUCKET_SECONDS + ") * " + TREND_BUCKET_SECONDS;
+        StringBuilder sql = new StringBuilder("""
+                SELECT bucket_epoch,
+                       avg(temperature) AS temperature,
+                       avg(humidity) AS humidity,
+                       avg(co2) AS co2
+                FROM (
+                    SELECT %s AS bucket_epoch,
+                           sensor_id,
+                           avg(temperature) AS temperature,
+                           avg(humidity) AS humidity,
+                           avg(co2) AS co2
+                    FROM environment.environment_reading
+                    WHERE room_id = :roomId
+                      AND observed_at >= :from
+                """.formatted(bucketEpoch));
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("roomId", roomId)
+                .addValue("from", Timestamp.from(from));
+        if (to != null) {
+            sql.append(" AND observed_at <= :to");
+            params.addValue("to", Timestamp.from(to));
+        }
+        if (sensorId != null && !sensorId.isBlank()) {
+            sql.append(" AND sensor_id = :sensorId");
+            params.addValue("sensorId", sensorId);
+        }
+        sql.append("""
+                
+                    GROUP BY %s, sensor_id
+                ) per_sensor
+                GROUP BY bucket_epoch
+                ORDER BY bucket_epoch
+                """.formatted(bucketEpoch));
+
+        List<EnvironmentTrendPoint> items = jdbc.query(sql.toString(), params, (rs, rowNum) ->
+                new EnvironmentTrendPoint(
+                        Instant.ofEpochSecond(Math.round(rs.getDouble("bucket_epoch"))),
+                        getNullableDouble(rs, "temperature"),
+                        getNullableDouble(rs, "humidity"),
+                        getNullableDouble(rs, "co2")));
+        return new EnvironmentTrendResponse(TREND_BUCKET_SECONDS, items);
     }
 
     public PageResponse<OccupancyEvent> findOccupancyEvents(

@@ -4,18 +4,21 @@ import {
   getSensor,
   HomeApiError,
   listEnvironmentReadings,
+  listEnvironmentTrend,
   listOccupancyEvents,
   listRooms,
   unpairSensor,
 } from './api/homeApi'
 import type {
   EnvironmentReading,
+  EnvironmentTrendPoint,
   OccupancyEvent,
   RoomSummary,
   SensorSummary,
 } from './api/types'
 import { AppShell } from './AppShell'
 import { TrendChart } from './charts/TrendChart'
+import { metricChartScale } from './comfort'
 import {
   formatConditionCo2,
   formatConditionHumidity,
@@ -24,8 +27,10 @@ import {
   formatOccupancyState,
   formatOccupancySummary,
   historyWindowFrom,
-  metricSeries,
+  overviewReading,
   seriesStats,
+  trendSeries,
+  trendSpanLabel,
   type MetricKey,
 } from './roomDetail'
 import { formatLocalClock, formatUpdatedLabel, roomNameMap } from './overview'
@@ -44,7 +49,8 @@ interface DetailState {
   sensor: SensorSummary | null
   rooms: RoomSummary[]
   latestReading: EnvironmentReading | null
-  history: EnvironmentReading[]
+  history: EnvironmentTrendPoint[]
+  trendBucketSeconds: number
   occupancy: OccupancyEvent[]
   fetchedAt: Date | null
   loadState: LoadState
@@ -56,15 +62,16 @@ const initialState: DetailState = {
   rooms: [],
   latestReading: null,
   history: [],
+  trendBucketSeconds: 300,
   occupancy: [],
   fetchedAt: null,
   loadState: 'loading',
   errorMessage: null,
 }
 
-function pickChartMetric(history: EnvironmentReading[]): MetricKey {
-  if (metricSeries(history, 'temperature').length > 0) return 'temperature'
-  if (metricSeries(history, 'humidity').length > 0) return 'humidity'
+function pickChartMetric(history: EnvironmentTrendPoint[]): MetricKey {
+  if (trendSeries(history, 'temperature').length > 0) return 'temperature'
+  if (trendSeries(history, 'humidity').length > 0) return 'humidity'
   return 'co2'
 }
 
@@ -100,16 +107,18 @@ export function SensorDetailPage() {
         const isActivity = sensor.types.some((type) => type === 'PRESENCE' || type === 'OPENING')
 
         let latestReading: EnvironmentReading | null = null
-        let history: EnvironmentReading[] = []
+        let history: EnvironmentTrendPoint[] = []
+        let trendBucketSeconds = 300
         let occupancy: OccupancyEvent[] = []
 
         if (roomId && isEnv) {
-          const [latestPage, historyPage] = await Promise.all([
-            listEnvironmentReadings(roomId, { sensorId, limit: 1 }),
-            listEnvironmentReadings(roomId, { sensorId, from, limit: 100 }),
+          const [latestPage, trend] = await Promise.all([
+            listEnvironmentReadings(roomId, { sensorId, limit: 24 }),
+            listEnvironmentTrend(roomId, { sensorId, from }),
           ])
-          latestReading = latestPage.items[0] ?? null
-          history = historyPage.items
+          latestReading = overviewReading(latestPage.items)
+          history = trend.items
+          trendBucketSeconds = trend.bucketSeconds
         }
 
         if (roomId && isActivity) {
@@ -122,6 +131,7 @@ export function SensorDetailPage() {
           rooms: roomsResponse.rooms,
           latestReading,
           history,
+          trendBucketSeconds,
           occupancy,
           fetchedAt: new Date(),
           loadState: 'ready',
@@ -173,7 +183,7 @@ export function SensorDetailPage() {
   const isEnv = kind === 'AIR' || kind === 'ROOM'
   const isActivity = kind === 'PRESENCE' || kind === 'OPENING'
   const chartMetric = pickChartMetric(state.history)
-  const chartPoints = metricSeries(state.history, chartMetric)
+  const chartPoints = trendSeries(state.history, chartMetric)
   const chartStats = seriesStats(chartPoints)
   const latestOccupancy = state.occupancy[0] ?? null
   const loadingInitial = state.loadState === 'loading' && !state.fetchedAt
@@ -195,6 +205,7 @@ export function SensorDetailPage() {
       : chartMetric === 'humidity'
         ? (value: number) => `${Math.round(value)}%`
         : (value: number) => `${Math.round(value)}`
+  const chartScale = metricChartScale(chartMetric)
 
   return (
     <AppShell clockLabel={formatLocalClock(clock)} footerLeft="Sensor detail">
@@ -388,13 +399,19 @@ export function SensorDetailPage() {
                   <>
                     {chartStats && (
                       <p className="text-base-content/50 mb-3 font-mono text-xs">
-                        24h {formatChartValue(chartStats.min)} – {formatChartValue(chartStats.max)}
+                        {trendSpanLabel(chartPoints)} {formatChartValue(chartStats.min)} –{' '}
+                        {formatChartValue(chartStats.max)}
+                        {' · '}
+                        {Math.round(state.trendBucketSeconds / 60)} min averages
                       </p>
                     )}
                     <TrendChart
                       points={chartPoints}
                       label={`${chartLabel} over the last 24 hours`}
                       formatValue={formatChartValue}
+                      minSpan={chartScale.minSpan}
+                      comfortBand={chartScale.comfortBand}
+                      comfortLabel={chartScale.comfortLabel}
                       tone={
                         chartMetric === 'humidity'
                           ? 'secondary'

@@ -6,6 +6,7 @@ import {
   HomeApiError,
   listAlerts,
   listEnvironmentReadings,
+  listEnvironmentTrend,
   listOccupancyEvents,
   listSensors,
 } from './api/homeApi'
@@ -30,11 +31,13 @@ const initialState: RoomDetailState = {
   room: null,
   latestRoom: null,
   latestBySensor: [],
+  recentReadings: [],
   selectedLatest: null,
   chartSensorId: null,
   sensors: [],
   alerts: [],
   history: [],
+  trendBucketSeconds: 300,
   occupancy: [],
   fetchedAt: null,
   loadState: 'loading',
@@ -105,14 +108,14 @@ export function RoomDetail() {
           setSelectedSensorId(null)
         }
 
-        const [recentPage, historyPage, selectedLatestPage] = await Promise.all([
+        const [recentPage, trend, selectedLatestPage] = await Promise.all([
           listEnvironmentReadings(roomId, { limit: 50 }),
-          // Overview: all sensors (merged/averaged in the chart). Selected: one sensor.
+          listEnvironmentTrend(roomId, {
+            from,
+            ...(selected ? { sensorId: selected } : {}),
+          }),
           selected
-            ? listEnvironmentReadings(roomId, { from, limit: 100, sensorId: selected })
-            : listEnvironmentReadings(roomId, { from, limit: 200 }),
-          selected
-            ? listEnvironmentReadings(roomId, { limit: 1, sensorId: selected })
+            ? listEnvironmentReadings(roomId, { limit: 24, sensorId: selected })
             : Promise.resolve({ items: [] as EnvironmentReading[] }),
         ])
 
@@ -120,16 +123,22 @@ export function RoomDetail() {
 
         const latestBySensor = latestReadingPerSensor(recentPage.items, envIds)
         const selectedLatest = selectedLatestPage.items[0] ?? null
+        const recentSource = selected ? selectedLatestPage.items : recentPage.items
+        const recentReadings = recentSource.filter(
+          (reading) => reading.sensorId != null && envIds.has(reading.sensorId),
+        )
 
         setState({
           room,
           latestRoom: newestRoom,
           latestBySensor,
+          recentReadings,
           selectedLatest,
           chartSensorId,
           sensors: roomSensors,
           alerts: alertsPage.items,
-          history: historyPage.items,
+          history: trend.items,
+          trendBucketSeconds: trend.bucketSeconds,
           occupancy: occupancyPage.items,
           fetchedAt: new Date(),
           loadState: 'ready',
@@ -163,10 +172,7 @@ export function RoomDetail() {
     void loadDetail(true)
   }
 
-  const comfortReading =
-    selectedSensorId == null
-      ? overviewReading(state.latestBySensor)
-      : state.selectedLatest
+  const comfortReading = overviewReading(state.recentReadings)
   const comfort = roomComfortLabel(comfortReading, state.alerts)
   const advice = roomAdvice(comfortReading, state.alerts)
   const updatedLabel = refreshing

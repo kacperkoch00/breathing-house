@@ -6,6 +6,34 @@ import (
 	"time"
 )
 
+func TestDecodeAIRWithoutCO2(t *testing.T) {
+	payload := []byte(`{
+		"schemaVersion": 2,
+		"sensorId": "sensor-1",
+		"type": "AIR",
+		"observedAt": "2026-10-03T08:00:00Z",
+		"receivedAt": "2026-10-03T08:00:01Z",
+		"values": {
+			"temperature": 22.5,
+			"humidity": 45
+		}
+	}`)
+
+	got, err := Decode(payload, "sensor-data", 0, 1)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+	if got.Temperature == nil || *got.Temperature != 22.5 {
+		t.Fatalf("Temperature = %v, want 22.5", got.Temperature)
+	}
+	if got.Humidity == nil || *got.Humidity != 45 {
+		t.Fatalf("Humidity = %v, want 45", got.Humidity)
+	}
+	if got.CO2 != nil {
+		t.Fatalf("CO2 = %v, want nil", *got.CO2)
+	}
+}
+
 func TestDecodeAIR(t *testing.T) {
 	payload := []byte(`{
 		"schemaVersion": 2,

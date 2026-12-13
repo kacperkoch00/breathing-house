@@ -11,7 +11,7 @@
       "operator": "GREATER_THAN",
       "threshold": 1500,
       "for": "5m",
-      "maxDataAge": "2m",
+      "maxDataAge": "70m",
       "severity": "WARNING",
       "rooms": ["*"],
       "message": "CO2 in {{roomId}} is {{value}} ppm"
@@ -26,7 +26,7 @@
       "operator": "GREATER_THAN",
       "threshold": 70,
       "for": "30m",
-      "maxDataAge": "2m",
+      "maxDataAge": "8m",
       "severity": "WARNING",
       "rooms": ["*"],
       "message": "Humidity in {{roomId}} is {{value}}%"
@@ -41,7 +41,7 @@
       "operator": "LESS_THAN",
       "threshold": 30,
       "for": "30m",
-      "maxDataAge": "2m",
+      "maxDataAge": "8m",
       "severity": "INFO",
       "rooms": ["*"],
       "message": "Humidity in {{roomId}} is {{value}}%"

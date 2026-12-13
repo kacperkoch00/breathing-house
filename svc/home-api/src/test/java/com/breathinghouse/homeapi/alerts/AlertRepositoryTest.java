@@ -40,6 +40,23 @@ class AlertRepositoryTest {
     }
 
     @Test
+    void latestCo2SurvivesANewerTemperatureOnlyReading() {
+        assign("living-room", "air-1");
+        insertEnvironment("living-room", "air-1", "AIR", 1600.0, "2026-10-03T09:00:00Z");
+        insertTemperatureOnly("living-room", "air-1", "AIR", 21.5, 40.0, "2026-10-03T09:05:00Z");
+
+        assertThat(repository.latestEnvironment(SensorType.AIR))
+                .singleElement()
+                .satisfies(snapshot -> {
+                    assertThat(snapshot.temperature()).isEqualTo(21.5);
+                    assertThat(snapshot.humidity()).isEqualTo(40.0);
+                    assertThat(snapshot.co2()).isEqualTo(1600.0);
+                    assertThat(snapshot.co2ObservedAt()).isEqualTo(Instant.parse("2026-10-03T09:00:00Z"));
+                    assertThat(snapshot.observedAt()).isEqualTo(Instant.parse("2026-10-03T09:05:00Z"));
+                });
+    }
+
+    @Test
     void returnsOnlyLatestEnvironmentReadingPerSensor() {
         assign("living-room", "air-1");
         assign("bedroom", "air-2");
@@ -309,6 +326,28 @@ class AlertRepositoryTest {
                 SELECT status FROM home_api.alert
                 WHERE rule_id = ? AND room_id = ? AND COALESCE(sensor_id, '') = ?
                 """, String.class, ruleId, roomId, sensorId == null ? "" : sensorId);
+    }
+
+    private void insertTemperatureOnly(
+            String roomId,
+            String sensorId,
+            String sensorType,
+            double temperature,
+            double humidity,
+            String observedAt) {
+        Instant observed = Instant.parse(observedAt);
+        jdbc.update("""
+                        INSERT INTO environment.environment_reading (
+                          room_id, sensor_id, sensor_type, temperature, humidity, observed_at, received_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                roomId,
+                sensorId,
+                sensorType,
+                temperature,
+                humidity,
+                Timestamp.from(observed),
+                Timestamp.from(observed));
     }
 
     private void insertEnvironment(

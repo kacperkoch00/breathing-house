@@ -48,8 +48,12 @@ public class AirSensorDataTransformer implements SensorDataTransformer {
             double humidity = PayloadRules.requireNumber(values, "humidity");
             PayloadRules.requireInRange(humidity, HUMIDITY_MIN, HUMIDITY_MAX, "humidity");
 
-            double co2 = PayloadRules.requireNumber(values, "co2");
-            PayloadRules.requireInRange(co2, CO2_MIN, CO2_MAX, "co2");
+            Double co2 = PayloadRules.optionalNumber(values, "co2");
+            if (co2 == null) {
+                values.remove("co2");
+            } else {
+                PayloadRules.requireInRange(co2, CO2_MIN, CO2_MAX, "co2");
+            }
 
             return SensorDataFactory.createSensorData(SensorType.AIR, sensorId, values.get("timestamp"), values);
         } catch (JsonProcessingException e) {

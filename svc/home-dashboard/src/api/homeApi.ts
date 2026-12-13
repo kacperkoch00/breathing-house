@@ -3,6 +3,7 @@ import type {
   AlertDetail,
   AlertStatus,
   EnvironmentReading,
+  EnvironmentTrendResponse,
   EventType,
   GatewayStatusResponse,
   OccupancyEvent,
@@ -13,6 +14,7 @@ import type {
   SensorsResponse,
   SensorType,
 } from './types'
+import { overviewReading } from '../roomDetail'
 
 export class HomeApiError extends Error {
   readonly status: number
@@ -183,13 +185,32 @@ export function listEnvironmentReadings(
   )
 }
 
+/** Five-minute averages for the room trend, oldest first. */
+export function listEnvironmentTrend(
+  roomId: string,
+  options: {
+    from: string
+    to?: string
+    sensorId?: string
+  },
+): Promise<EnvironmentTrendResponse> {
+  const params = new URLSearchParams()
+  params.set('from', options.from)
+  if (options.to != null) params.set('to', options.to)
+  if (options.sensorId != null) params.set('sensorId', options.sensorId)
+  return fetchJson<EnvironmentTrendResponse>(
+    `/api/v1/rooms/${encodeURIComponent(roomId)}/environment-trend?${params}`,
+  )
+}
+
 /** Latest reading for a room: prefer AIR, then ROOM. */
 export async function getLatestEnvironmentReading(
   roomId: string,
 ): Promise<EnvironmentReading | null> {
-  const air = await listEnvironmentReadings(roomId, { limit: 1, sensorType: 'AIR' })
-  if (air.items.length > 0) {
-    return air.items[0]
+  const air = await listEnvironmentReadings(roomId, { limit: 24, sensorType: 'AIR' })
+  const merged = overviewReading(air.items)
+  if (merged) {
+    return merged
   }
   const room = await listEnvironmentReadings(roomId, { limit: 1, sensorType: 'ROOM' })
   return room.items[0] ?? null

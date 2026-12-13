@@ -2,6 +2,7 @@ import { useOutletContext } from 'react-router-dom'
 import type {
   Alert,
   EnvironmentReading,
+  EnvironmentTrendPoint,
   OccupancyEvent,
   RoomSummary,
   SensorSummary,
@@ -15,12 +16,16 @@ export interface RoomDetailState {
   latestRoom: EnvironmentReading | null
   /** Latest reading per environment sensor in this room. */
   latestBySensor: EnvironmentReading[]
+  /** Recent readings, so each metric can use its own newest value. */
+  recentReadings: EnvironmentReading[]
   selectedLatest: EnvironmentReading | null
   /** Sensor used for the overview trend chart (prefer AIR). */
   chartSensorId: string | null
   sensors: SensorSummary[]
   alerts: Alert[]
-  history: EnvironmentReading[]
+  /** Five-minute trend buckets, oldest first. */
+  history: EnvironmentTrendPoint[]
+  trendBucketSeconds: number
   occupancy: OccupancyEvent[]
   fetchedAt: Date | null
   loadState: RoomLoadState

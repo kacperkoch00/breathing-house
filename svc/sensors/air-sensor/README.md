@@ -68,11 +68,14 @@ to re-pair with a new gateway or refreshed AP password.
   AP and MQTT broker, and samples/publishes every **2 s**. Tap RESET after
   plugging in USB if needed (the board holds a 5 s wake lock at boot so USB
   can enumerate).
-- **Battery mode** (no USB host): light-sleeps for **1 hour**, wakes ENS160,
-  feeds DHT11 temperature/humidity compensation, waits for ENS160 warm-up (up
-  to 5 min), samples, puts ENS160 back into deep sleep, briefly connects Wi-Fi
-  + MQTT to publish one QoS 1 reading (waits for PUBACK), powers down Wi-Fi,
-  and returns to light sleep.
+- **Battery mode** (no USB host): every **5 minutes** reads the DHT11 and
+  publishes temperature and humidity only (ENS160 stays in deep sleep, so the
+  JSON has no `co2`). Once an **hour** it also wakes ENS160, feeds DHT11
+  compensation, waits for warm-up (up to 5 min), samples eCO₂, puts ENS160
+  back into deep sleep, and publishes temperature, humidity, and `co2`.
+  Each publish briefly connects Wi-Fi + MQTT (QoS 1, waits for PUBACK), then
+  powers Wi-Fi down and returns to light sleep. The first battery wake after
+  boot includes air quality.
 
 ## Build and flash
 
