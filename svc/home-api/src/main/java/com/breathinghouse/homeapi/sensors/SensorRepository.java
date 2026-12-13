@@ -33,6 +33,10 @@ public class SensorRepository {
                 """
                 SELECT sensor_id, display_name, room_id
                 FROM home_api.sensor
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM home_api.unpaired_sensor u
+                    WHERE u.sensor_id = home_api.sensor.sensor_id
+                )
                 ORDER BY sensor_id
                 """,
                 (rs, rowNum) -> new SensorRow(
@@ -102,6 +106,29 @@ public class SensorRepository {
         }
     }
 
+    public void rememberUnpaired(String sensorId, Instant now) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("sensorId", sensorId)
+                .addValue("now", Timestamp.from(now));
+        int updated = jdbc.update("""
+                UPDATE home_api.unpaired_sensor
+                SET unpaired_at = :now
+                WHERE sensor_id = :sensorId
+                """, params);
+        if (updated == 0) {
+            jdbc.update("""
+                    INSERT INTO home_api.unpaired_sensor (sensor_id, unpaired_at)
+                    VALUES (:sensorId, :now)
+                    """, params);
+        }
+    }
+
+    public void forgetUnpaired(String sensorId) {
+        jdbc.update(
+                "DELETE FROM home_api.unpaired_sensor WHERE sensor_id = :sensorId",
+                new MapSqlParameterSource("sensorId", sensorId));
+    }
+
     public int delete(String sensorId) {
         return jdbc.update(
                 "DELETE FROM home_api.sensor WHERE sensor_id = :sensorId",
@@ -125,6 +152,10 @@ public class SensorRepository {
                 SELECT sensor_id, display_name, room_id
                 FROM home_api.sensor
                 WHERE sensor_id = :sensorId
+                  AND NOT EXISTS (
+                    SELECT 1 FROM home_api.unpaired_sensor u
+                    WHERE u.sensor_id = home_api.sensor.sensor_id
+                  )
                 """ + (forUpdate ? " FOR UPDATE" : "");
         return jdbc.query(
                         sql,

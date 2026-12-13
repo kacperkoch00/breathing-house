@@ -276,7 +276,7 @@ public class AlertEvaluationService {
                             condition.maxDataAge(),
                             snapshot,
                             now),
-                    snapshot.observedAt());
+                    metricObservedAt(snapshot, condition.metric()));
         }
 
         OccupancySnapshot snapshot = newestOccupancy(
@@ -316,7 +316,8 @@ public class AlertEvaluationService {
             EnvironmentSnapshot snapshot,
             Instant now) {
         Double value = metricValue(snapshot, metric);
-        boolean fresh = maxDataAge == null || !snapshot.observedAt().isBefore(now.minus(maxDataAge));
+        boolean fresh = maxDataAge == null
+                || !metricObservedAt(snapshot, metric).isBefore(now.minus(maxDataAge));
         boolean matched = fresh && value != null && operator.test(value, threshold);
         return new LeafResult(matched, value == null ? null : formatNumber(value));
     }
@@ -464,6 +465,13 @@ public class AlertEvaluationService {
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("cannot serialize alert rule " + rule.id(), ex);
         }
+    }
+
+    private static Instant metricObservedAt(EnvironmentSnapshot snapshot, Metric metric) {
+        if (metric == Metric.CO2 && snapshot.co2ObservedAt() != null) {
+            return snapshot.co2ObservedAt();
+        }
+        return snapshot.observedAt();
     }
 
     private static Double metricValue(EnvironmentSnapshot snapshot, Metric metric) {

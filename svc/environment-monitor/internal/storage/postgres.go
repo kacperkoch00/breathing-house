@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"environment-monitor/internal/reading"
@@ -13,7 +14,10 @@ import (
 
 const upsertSensorSQL = `
 INSERT INTO home_api.sensor (sensor_id, display_name)
-VALUES ($1, left($1, 100))
+SELECT $1, left($1, 100)
+WHERE NOT EXISTS (
+  SELECT 1 FROM home_api.unpaired_sensor WHERE sensor_id = $1
+)
 ON CONFLICT (sensor_id) DO NOTHING;
 `
 
@@ -86,9 +90,10 @@ func (p *Pool) Ping(ctx context.Context) error {
 	return p.pool.Ping(ctx)
 }
 
-// InsertReading persists a reading in a single transaction. The sensor is
-// registered first (an existing sensor, including its edited display name, is
-// never modified). The reading snapshots the sensor's current room. Duplicate
+// InsertReading persists a reading in a single transaction. An unknown sensor
+// is registered first, unless it was explicitly unpaired. An existing sensor,
+// including its edited display name, is never modified. The reading snapshots
+// the sensor's current room, or NULL when the sensor is unpaired. Duplicate
 // Kafka offsets are ignored.
 func (p *Pool) InsertReading(ctx context.Context, r reading.Reading) error {
 	err := p.inTx(ctx, func(ex executor) error {
@@ -111,11 +116,12 @@ func persistReading(ctx context.Context, ex executor, r reading.Reading) error {
 	}
 
 	var roomID *string
-	if err := ex.QueryRow(ctx, selectSensorRoomSQL, *r.SensorID).Scan(&roomID); err != nil {
+	err := ex.QueryRow(ctx, selectSensorRoomSQL, *r.SensorID).Scan(&roomID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("select sensor room: %w", err)
 	}
 
-	_, err := ex.Exec(
+	_, err = ex.Exec(
 		ctx,
 		insertReadingSQL,
 		roomID,

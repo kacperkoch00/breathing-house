@@ -12,6 +12,18 @@ final class PayloadRules {
     private PayloadRules() {
     }
 
+    /** Absent or null is allowed. A present value must be a number. */
+    static Double optionalNumber(Map<String, Object> values, String field) {
+        if (!values.containsKey(field) || values.get(field) == null) {
+            return null;
+        }
+        Object value = values.get(field);
+        if (!(value instanceof Number number)) {
+            throw new InvalidSensorPayloadException("Field '" + field + "' must be a number");
+        }
+        return number.doubleValue();
+    }
+
     static double requireNumber(Map<String, Object> values, String field) {
         Object value = values.get(field);
         if (value == null) {

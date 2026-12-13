@@ -1,16 +1,23 @@
 import { useMemo } from 'react'
 import type { EnvironmentReading, SensorSummary } from '../api/types'
 import { TrendChart } from '../charts/TrendChart'
-import { co2Band, humidityBand, temperatureBand, type ComfortBand } from '../comfort'
+import {
+  co2Band,
+  humidityBand,
+  metricChartScale,
+  temperatureBand,
+  type ComfortBand,
+} from '../comfort'
 import {
   formatConditionCo2,
   formatConditionHumidity,
   formatConditionTemp,
   latestLightReading,
   latestMetricReading,
-  metricSeries,
-  overviewMetricSeries,
   seriesStats,
+  trendCaption,
+  trendSeries,
+  trendSpanLabel,
   type MetricKey,
 } from '../roomDetail'
 import { metricBandClass, metricTileClass } from '../ui'
@@ -22,9 +29,8 @@ interface MetricCardModel {
   currentLabel: string
   band: ComfortBand
   formatValue: (value: number) => string
-  points: ReturnType<typeof metricSeries>
+  points: ReturnType<typeof trendSeries>
   stats: ReturnType<typeof seriesStats>
-  source: string
 }
 
 function sensorLabel(
@@ -73,9 +79,9 @@ export function RoomAirView() {
   const primaryReading = overviewMode ? null : state.selectedLatest
   const chartHistory = state.history
 
-  const overviewTempReading = latestMetricReading(state.latestBySensor, 'temperature')
-  const overviewHumidityReading = latestMetricReading(state.latestBySensor, 'humidity')
-  const overviewCo2Reading = latestMetricReading(state.latestBySensor, 'co2')
+  const tempReading = latestMetricReading(state.recentReadings, 'temperature')
+  const humidityReading = latestMetricReading(state.recentReadings, 'humidity')
+  const co2Reading = latestMetricReading(state.recentReadings, 'co2')
   const overviewLight = latestLightReading(state.latestBySensor)
 
   const lightLabel = overviewMode
@@ -88,27 +94,11 @@ export function RoomAirView() {
     : primaryReading?.sensorId ?? null
 
   const metricCards = useMemo((): MetricCardModel[] => {
-    const chartSource =
-      sensorLabel(state.sensors, selectedSensorId) ??
-      (overviewMode ? 'All sensors' : 'Selected sensor')
+    const seriesFor = (metric: MetricKey) => trendSeries(chartHistory, metric)
 
-    const seriesFor = (metric: MetricKey) =>
-      overviewMode
-        ? overviewMetricSeries(chartHistory, metric)
-        : metricSeries(chartHistory, metric)
-
-    const overviewSource = (reading: EnvironmentReading | null) => {
-      const name = sensorLabel(state.sensors, reading?.sensorId)
-      return name ? `Latest · ${name}` : 'Latest reading'
-    }
-
-    const tempValue = overviewMode
-      ? overviewTempReading?.temperature
-      : primaryReading?.temperature
-    const humidityValue = overviewMode
-      ? overviewHumidityReading?.humidity
-      : primaryReading?.humidity
-    const co2Value = overviewMode ? overviewCo2Reading?.co2 : primaryReading?.co2
+    const tempValue = tempReading?.temperature
+    const humidityValue = humidityReading?.humidity
+    const co2Value = co2Reading?.co2
 
     const cards: MetricCardModel[] = [
       {
@@ -119,7 +109,6 @@ export function RoomAirView() {
         formatValue: (value) => `${value.toFixed(1)}°`,
         points: seriesFor('temperature'),
         stats: seriesStats(seriesFor('temperature')),
-        source: overviewMode ? overviewSource(overviewTempReading) : chartSource,
       },
       {
         key: 'humidity',
@@ -129,7 +118,6 @@ export function RoomAirView() {
         formatValue: (value) => `${Math.round(value)}%`,
         points: seriesFor('humidity'),
         stats: seriesStats(seriesFor('humidity')),
-        source: overviewMode ? overviewSource(overviewHumidityReading) : chartSource,
       },
       {
         key: 'co2',
@@ -139,7 +127,6 @@ export function RoomAirView() {
         formatValue: (value) => `${Math.round(value)}`,
         points: seriesFor('co2'),
         stats: seriesStats(seriesFor('co2')),
-        source: overviewMode ? overviewSource(overviewCo2Reading) : chartSource,
       },
     ]
 
@@ -147,18 +134,21 @@ export function RoomAirView() {
     return cards.filter((card) => sensorProvides(activeSensor, primaryReading, card.key))
   }, [
     overviewMode,
-    overviewTempReading,
-    overviewHumidityReading,
-    overviewCo2Reading,
+    tempReading,
+    humidityReading,
+    co2Reading,
     primaryReading,
     activeSensor,
-    selectedSensorId,
-    state.sensors,
     chartHistory,
   ])
 
   const displayCard =
     metricCards.find((card) => card.key === selectedMetric) ?? metricCards[0] ?? null
+  const chartScale = displayCard ? metricChartScale(displayCard.key) : null
+  const chartCaption =
+    displayCard && chartScale
+      ? trendCaption(displayCard.points, displayCard.formatValue, chartScale.steadyWithin)
+      : null
 
   const hasConditions =
     metricCards.some((card) => card.currentLabel !== '—') || Boolean(lightLabel)
@@ -282,7 +272,8 @@ export function RoomAirView() {
                 </p>
                 {card.stats && (
                   <p className="text-base-content/45 mt-2 font-mono text-[11px]">
-                    24h {card.formatValue(card.stats.min)} – {card.formatValue(card.stats.max)}
+                    {trendSpanLabel(card.points)} {card.formatValue(card.stats.min)} –{' '}
+                    {card.formatValue(card.stats.max)}
                   </p>
                 )}
               </button>
@@ -304,30 +295,22 @@ export function RoomAirView() {
           </div>
 
           <div className="panel p-4 sm:p-5">
-            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <p className="text-base-content/45 font-mono text-[11px] tracking-[0.14em] uppercase">
-                  {displayCard.label} trend
-                </p>
-                <p className={`metric-value mt-1 text-4xl ${metricBandClass(displayCard.band)}`}>
-                  {displayCard.currentLabel}
-                </p>
-                <p className="text-base-content/50 mt-1 text-sm">Source: {displayCard.source}</p>
-              </div>
-              {displayCard.stats && (
-                <div className="text-right font-mono text-xs">
-                  <p className="text-base-content/45 uppercase tracking-wide">24h range</p>
-                  <p className="mt-1 text-sm">
-                    {displayCard.formatValue(displayCard.stats.min)} –{' '}
-                    {displayCard.formatValue(displayCard.stats.max)}
-                  </p>
-                </div>
-              )}
+            <div className="mb-3">
+              <p className="text-base-content/45 font-mono text-[11px] tracking-[0.14em] uppercase">
+                {displayCard.label} trend
+              </p>
+              <p className="mt-1 text-sm">{chartCaption ?? 'Recent readings'}</p>
+              <p className="text-base-content/45 mt-1 text-xs">
+                {Math.round(state.trendBucketSeconds / 60)} min averages
+              </p>
             </div>
             <TrendChart
               points={displayCard.points}
-              label={`${displayCard.label} over the last 24 hours`}
+              label={chartCaption ?? `${displayCard.label} over the last 24 hours`}
               formatValue={displayCard.formatValue}
+              minSpan={chartScale?.minSpan}
+              comfortBand={chartScale?.comfortBand}
+              comfortLabel={chartScale?.comfortLabel}
               tone={
                 displayCard.key === 'humidity'
                   ? 'secondary'

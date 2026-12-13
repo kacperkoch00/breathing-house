@@ -74,6 +74,18 @@ export interface AlertDetail extends Alert {
   ruleSnapshot: unknown
 }
 
+export interface EnvironmentTrendPoint {
+  observedAt: string
+  temperature: number | null
+  humidity: number | null
+  co2: number | null
+}
+
+export interface EnvironmentTrendResponse {
+  bucketSeconds: number
+  items: EnvironmentTrendPoint[]
+}
+
 export interface PageResponse<T> {
   items: T[]
   limit: number

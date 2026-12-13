@@ -14,7 +14,10 @@ import (
 
 const upsertSensorSQL = `
 INSERT INTO home_api.sensor (sensor_id, display_name)
-VALUES ($1::text, left($1::text, 100))
+SELECT $1::text, left($1::text, 100)
+WHERE NOT EXISTS (
+  SELECT 1 FROM home_api.unpaired_sensor WHERE sensor_id = $1
+)
 ON CONFLICT (sensor_id) DO NOTHING;
 `
 

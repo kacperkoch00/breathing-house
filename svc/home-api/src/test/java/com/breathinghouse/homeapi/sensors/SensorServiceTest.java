@@ -59,6 +59,7 @@ class SensorServiceTest {
 
         assertThat(result.created()).isTrue();
         assertThat(result.sensor()).isEqualTo(created);
+        verify(sensorRepository).forgetUnpaired("air-11");
     }
 
     @Test
@@ -70,6 +71,7 @@ class SensorServiceTest {
 
         assertThat(result.created()).isFalse();
         assertThat(result.sensor().displayName()).isEqualTo("Kitchen");
+        verify(sensorRepository).forgetUnpaired("air-11");
         verify(sensorRepository, never()).insertIgnore(any(), any(), any());
     }
 
@@ -80,7 +82,9 @@ class SensorServiceTest {
 
         service.unpair("air-1");
 
-        verify(sensorRepository).delete("air-1");
+        InOrder order = inOrder(sensorRepository);
+        order.verify(sensorRepository).rememberUnpaired("air-1", NOW);
+        order.verify(sensorRepository).delete("air-1");
         verifyNoInteractions(alertHandler);
     }
 
@@ -93,6 +97,7 @@ class SensorServiceTest {
 
         InOrder order = inOrder(alertHandler, sensorRepository);
         order.verify(alertHandler).onSensorLeftRoom("air-1", "room-a", null);
+        order.verify(sensorRepository).rememberUnpaired("air-1", NOW);
         order.verify(sensorRepository).delete("air-1");
     }
 

@@ -38,6 +38,16 @@ public class HistoryController {
         return historyRepository.findEnvironmentReadings(roomId, sensorType, sensorId, from, to, limit, offset);
     }
 
+    @GetMapping("/rooms/{roomId}/environment-trend")
+    public EnvironmentTrendResponse environmentTrend(
+            @PathVariable @NotBlank String roomId,
+            @RequestParam(required = false) String sensorId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to) {
+        validateRange(from, to);
+        return historyRepository.findEnvironmentTrend(roomId, sensorId, from, to);
+    }
+
     @GetMapping("/rooms/{roomId}/occupancy-events")
     public PageResponse<OccupancyEvent> occupancyEvents(
             @PathVariable @NotBlank String roomId,

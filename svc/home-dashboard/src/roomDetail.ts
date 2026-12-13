@@ -1,4 +1,4 @@
-import type { EnvironmentReading, OccupancyEvent } from './api/types'
+import type { EnvironmentReading, EnvironmentTrendPoint, OccupancyEvent } from './api/types'
 
 const HISTORY_HOURS = 24
 
@@ -90,55 +90,29 @@ export function metricSeries(
     .filter((point): point is MetricSeriesPoint => point != null)
 }
 
-/** Floor an ISO timestamp to the second for overview chart grouping. */
-function timestampSecondKey(iso: string): string {
-  const ms = new Date(iso).getTime()
-  if (Number.isNaN(ms)) return iso
-  return new Date(Math.floor(ms / 1000) * 1000).toISOString()
-}
-
-/**
- * Room-overview series: merge all sensors’ readings for a metric.
- * Same-second timestamps → average; otherwise keep the single value.
- */
-export function overviewMetricSeries(
-  readings: EnvironmentReading[],
+/** Oldest-first trend buckets → chart points. Nulls for that metric are dropped. */
+export function trendSeries(
+  points: EnvironmentTrendPoint[],
   metric: MetricKey,
 ): MetricSeriesPoint[] {
-  const buckets = new Map<
-    string,
-    { sum: number; count: number; sensorId: string | null; at: string }
-  >()
+  return points.flatMap((point) => {
+    const value = point[metric]
+    if (value == null || Number.isNaN(value)) return []
+    return [{ value, at: point.observedAt, sensorId: null }]
+  })
+}
 
-  for (const reading of readings) {
-    const value = reading[metric]
-    if (value == null || Number.isNaN(value)) continue
-    const key = timestampSecondKey(reading.observedAt)
-    const existing = buckets.get(key)
-    if (!existing) {
-      buckets.set(key, {
-        sum: value,
-        count: 1,
-        sensorId: reading.sensorId,
-        at: reading.observedAt,
-      })
-      continue
-    }
-    existing.sum += value
-    existing.count += 1
-    existing.sensorId = null
-    if (new Date(reading.observedAt).getTime() > new Date(existing.at).getTime()) {
-      existing.at = reading.observedAt
-    }
-  }
-
-  return [...buckets.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([, bucket]) => ({
-      value: bucket.sum / bucket.count,
-      at: bucket.at,
-      sensorId: bucket.sensorId,
-    }))
+/** Short label for the span the chart actually covers. */
+export function trendSpanLabel(points: { at: string }[]): string {
+  if (points.length === 0) return '24h'
+  const start = new Date(points[0]!.at).getTime()
+  const end = new Date(points[points.length - 1]!.at).getTime()
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '24h'
+  const minutes = Math.round((end - start) / 60_000)
+  if (minutes >= 20 * 60) return '24h'
+  if (minutes < 60) return `${Math.max(minutes, 1)} min`
+  const hours = Math.round(minutes / 60)
+  return `${hours} h`
 }
 
 export function seriesStats(points: MetricSeriesPoint[]): {
@@ -153,6 +127,42 @@ export function seriesStats(points: MetricSeriesPoint[]): {
     max: Math.max(...values),
     latest: values[values.length - 1]!,
   }
+}
+
+function formatReadingWindow(fromIso: string, toIso: string): string | null {
+  const start = new Date(fromIso).getTime()
+  const end = new Date(toIso).getTime()
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null
+  const ms = end - start
+  if (ms < 45_000) return 'the last minute'
+  const minutes = Math.round(ms / 60_000)
+  if (minutes < 60) return `the last ${minutes} min`
+  const hours = Math.round(minutes / 60)
+  if (hours < 36) return `the last ${hours} h`
+  return 'the last day'
+}
+
+/** One line for the trend chart: steady, a net rise/fall, or a wiggle that ended flat. */
+export function trendCaption(
+  points: MetricSeriesPoint[],
+  formatDelta: (value: number) => string,
+  steadyWithin: number,
+): string | null {
+  if (points.length < 2) return null
+  const first = points[0]!
+  const last = points[points.length - 1]!
+  const values = points.map((point) => point.value)
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const across = formatReadingWindow(first.at, last.at)
+  const window = across ? ` across ${across}` : ''
+  if (max - min < steadyWithin) return `Steady${window}`
+  const delta = last.value - first.value
+  if (Math.abs(delta) < steadyWithin) {
+    return `Varied by ${formatDelta(max - min)}${window}`
+  }
+  const direction = delta > 0 ? 'Up' : 'Down'
+  return `${direction} ${formatDelta(Math.abs(delta))}${window}`
 }
 
 /** Newest-first readings → first (latest) reading per sensorId. */

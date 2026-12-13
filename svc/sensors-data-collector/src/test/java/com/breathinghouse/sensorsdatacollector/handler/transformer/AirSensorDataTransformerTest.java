@@ -144,7 +144,7 @@ class AirSensorDataTransformerTest {
     }
 
     @Test
-    void shouldThrowExceptionWhenRequiredFieldMissing() {
+    void shouldAcceptReadingWithoutCo2() {
         String payload = """
                 {
                     "sensorId": "sensor-1",
@@ -153,12 +153,48 @@ class AirSensorDataTransformerTest {
                 }
                 """;
 
+        SensorData result = transformer.transform(payload, null);
+
+        assertEquals(22.5, result.values().get("temperature"));
+        assertEquals(45.2, result.values().get("humidity"));
+        assertFalse(result.values().containsKey("co2"));
+    }
+
+    @Test
+    void shouldThrowExceptionWhenRequiredFieldMissing() {
+        String payload = """
+                {
+                    "sensorId": "sensor-1",
+                    "temperature": 22.5,
+                    "co2": 650
+                }
+                """;
+
         InvalidSensorPayloadException exception = assertThrows(
                 InvalidSensorPayloadException.class,
                 () -> transformer.transform(payload, null)
         );
 
-        assertEquals("Missing required field: co2", exception.getMessage());
+        assertEquals("Missing required field: humidity", exception.getMessage());
+    }
+
+    @Test
+    void shouldThrowExceptionWhenCo2OutOfRange() {
+        String payload = """
+                {
+                    "sensorId": "sensor-1",
+                    "temperature": 22.5,
+                    "humidity": 45.2,
+                    "co2": 20000
+                }
+                """;
+
+        InvalidSensorPayloadException exception = assertThrows(
+                InvalidSensorPayloadException.class,
+                () -> transformer.transform(payload, null)
+        );
+
+        assertTrue(exception.getMessage().contains("co2"));
     }
 
     @Test

@@ -90,6 +90,43 @@ class AlertEvaluationServiceTest {
     }
 
     @Test
+    void ignoresCo2OlderThanMaxDataAgeEvenWhenTemperatureIsFresh() throws Exception {
+        Validated configuration = configuration("""
+                {
+                  "id": "high-co2",
+                  "type": "THRESHOLD",
+                  "source": "ENVIRONMENT",
+                  "sensorType": "AIR",
+                  "metric": "CO2",
+                  "operator": "GREATER_THAN",
+                  "threshold": 1500,
+                  "for": "0s",
+                  "maxDataAge": "10m",
+                  "severity": "WARNING",
+                  "message": "CO2 in {{roomId}} is {{value}}"
+                }
+                """);
+        when(repository.latestEnvironment(SensorType.AIR)).thenReturn(List.of(
+                new EnvironmentSnapshot(
+                        "living-room",
+                        "air-1",
+                        SensorType.AIR,
+                        22.0,
+                        45.0,
+                        1600.0,
+                        null,
+                        NOW.minusSeconds(30),
+                        NOW.minusSeconds(70 * 60))));
+        when(repository.findState("high-co2", "living-room", "air-1"))
+                .thenReturn(Optional.empty());
+
+        service.evaluate(configuration);
+
+        verify(repository, never()).createAlert(
+                any(), anyString(), any(), anyString(), any(), any(), anyString());
+    }
+
+    @Test
     void keepsThresholdPendingBeforeConfiguredDuration() throws Exception {
         Validated configuration = configuration("""
                 {

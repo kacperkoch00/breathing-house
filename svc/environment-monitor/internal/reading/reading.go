@@ -167,9 +167,6 @@ func decodeAirValues(raw json.RawMessage, reading *Reading) error {
 	if values.Humidity == nil {
 		return fmt.Errorf("AIR values.humidity: required")
 	}
-	if values.CO2 == nil {
-		return fmt.Errorf("AIR values.co2: required")
-	}
 
 	reading.Temperature = values.Temperature
 	reading.Humidity = values.Humidity

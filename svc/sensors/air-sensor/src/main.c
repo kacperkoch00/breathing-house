@@ -56,7 +56,8 @@ enum {
 
 #define USB_BOOT_GRACE_MS      5000
 #define USB_SAMPLE_MS          2000
-#define BATTERY_SAMPLE_MS      (60 * 60 * 1000)
+#define BATTERY_TEMP_MS        (5 * 60 * 1000)
+#define BATTERY_AIR_MS         (60 * 60 * 1000)
 #define WARMUP_POLL_MS         (10 * 1000)
 #define WARMUP_TIMEOUT_MS      (5 * 60 * 1000)
 #define PAIRING_DURATION_MS    (60 * 1000)
@@ -476,6 +477,8 @@ void app_main(void)
     gateway_config_t gw_cfg = {0};
     TickType_t boot_tick = xTaskGetTickCount();
     bool boot_lock_held = true;
+    bool air_attempted = false;
+    TickType_t last_air_tick = 0;
 
     for (;;) {
         // Release the temporary boot lock once the USB enumeration window expires.
@@ -515,7 +518,7 @@ void app_main(void)
             bool dht_ok = sample_dht11_and_compensate(&temp_c, &rh);
             bool ens_ok = sample_ens160(&eco2);
             if (dht_ok && ens_ok && gw_cfg.paired && gw_cfg.ssid[0] && gw_cfg.broker[0]) {
-                mqtt_pub_publish(&gw_cfg, pairing_get_sensor_id(), temp_c, rh, eco2, true);
+                mqtt_pub_publish(&gw_cfg, pairing_get_sensor_id(), temp_c, rh, eco2, true, true);
             }
             vTaskDelay(pdMS_TO_TICKS(USB_SAMPLE_MS));
             continue;
@@ -527,30 +530,45 @@ void app_main(void)
             continue;
         }
 
-        // Battery mode: wake ENS160, feed T/RH, warm up, sample, publish, then sleep.
+        // Battery mode: DHT11 every 5 min. ENS160 (the heater) only once an hour.
         TickType_t cycle_start = xTaskGetTickCount();
+        bool measure_air = !air_attempted ||
+                           (cycle_start - last_air_tick) >= pdMS_TO_TICKS(BATTERY_AIR_MS);
 
-        if (ens160_set_mode(ENS160_OPMODE_STANDARD) != ESP_OK) {
-            ESP_LOGW(TAG, "ens160 wake failed");
-        }
         int temp_c = 0;
         int rh = 0;
         uint16_t eco2 = 0;
-        bool dht_ok = sample_dht11_and_compensate(&temp_c, &rh);
-        ens160_wait_warmup();
-        bool ens_ok = sample_ens160(&eco2);
-
-        if (ens160_set_mode(ENS160_OPMODE_DEEP_SLEEP) != ESP_OK) {
-            ESP_LOGW(TAG, "ens160 sleep failed");
+        bool ens_ok = false;
+        bool dht_ok;
+        if (measure_air) {
+            if (ens160_set_mode(ENS160_OPMODE_STANDARD) != ESP_OK) {
+                ESP_LOGW(TAG, "ens160 wake failed");
+            }
+            dht_ok = sample_dht11_and_compensate(&temp_c, &rh);
+            ens160_wait_warmup();
+            ens_ok = sample_ens160(&eco2);
+            if (ens160_set_mode(ENS160_OPMODE_DEEP_SLEEP) != ESP_OK) {
+                ESP_LOGW(TAG, "ens160 sleep failed");
+            }
+            air_attempted = true;
+            last_air_tick = cycle_start;
+        } else {
+            esp_err_t err = dht11_read(&temp_c, &rh);
+            dht_ok = err == ESP_OK;
+            if (dht_ok) {
+                ESP_LOGI(TAG, "dht11 T=%dC RH=%d%%", temp_c, rh);
+            } else {
+                ESP_LOGW(TAG, "dht11 read failed: %s", esp_err_to_name(err));
+            }
         }
 
-        if (dht_ok && ens_ok && !ble_pairing_is_active() &&
+        if (dht_ok && !ble_pairing_is_active() &&
             gw_cfg.paired && gw_cfg.ssid[0] && gw_cfg.broker[0]) {
-            mqtt_pub_publish(&gw_cfg, pairing_get_sensor_id(), temp_c, rh, eco2, false);
+            mqtt_pub_publish(&gw_cfg, pairing_get_sensor_id(), temp_c, rh, eco2, ens_ok, false);
         }
 
         TickType_t elapsed = xTaskGetTickCount() - cycle_start;
-        TickType_t period = pdMS_TO_TICKS(BATTERY_SAMPLE_MS);
+        TickType_t period = pdMS_TO_TICKS(BATTERY_TEMP_MS);
         if (elapsed < period) {
             vTaskDelay(period - elapsed);
         }

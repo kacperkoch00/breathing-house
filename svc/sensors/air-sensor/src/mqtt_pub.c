@@ -234,7 +234,8 @@ void mqtt_pub_init(void)
 }
 
 esp_err_t mqtt_pub_publish(const gateway_config_t *cfg, const char *sensor_id,
-                           int temp_c, int rh, uint16_t eco2, bool keep_connected)
+                           int temp_c, int rh, uint16_t eco2, bool include_co2,
+                           bool keep_connected)
 {
     if (!cfg->paired || cfg->ssid[0] == '\0' || cfg->broker[0] == '\0') {
         return ESP_ERR_INVALID_STATE;
@@ -260,9 +261,15 @@ esp_err_t mqtt_pub_publish(const gateway_config_t *cfg, const char *sensor_id,
 
     if (err == ESP_OK) {
         char payload[128];
-        snprintf(payload, sizeof(payload),
-                 "{\"sensorId\":\"%s\",\"temperature\":%d,\"humidity\":%d,\"co2\":%u}",
-                 sensor_id, temp_c, rh, (unsigned)eco2);
+        if (include_co2) {
+            snprintf(payload, sizeof(payload),
+                     "{\"sensorId\":\"%s\",\"temperature\":%d,\"humidity\":%d,\"co2\":%u}",
+                     sensor_id, temp_c, rh, (unsigned)eco2);
+        } else {
+            snprintf(payload, sizeof(payload),
+                     "{\"sensorId\":\"%s\",\"temperature\":%d,\"humidity\":%d}",
+                     sensor_id, temp_c, rh);
+        }
 
         xEventGroupClearBits(net_events, BIT_MQTT_PUBLISHED);
         int msg_id = esp_mqtt_client_publish(mqtt_client, MQTT_TOPIC, payload, 0, 1, 0);

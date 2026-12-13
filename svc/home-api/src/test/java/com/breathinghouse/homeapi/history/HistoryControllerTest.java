@@ -206,6 +206,31 @@ class HistoryControllerTest {
     }
 
     @Test
+    void environmentTrendReturnsBuckets() throws Exception {
+        Instant from = Instant.parse("2026-10-03T08:00:00Z");
+        when(historyRepository.findEnvironmentTrend(eq("living-room"), eq("air-1"), eq(from), isNull()))
+                .thenReturn(new EnvironmentTrendResponse(300, List.of(new EnvironmentTrendPoint(
+                        from, 21.0, 55.0, 500.0))));
+
+        mockMvc.perform(get("/api/v1/rooms/living-room/environment-trend")
+                        .param("sensorId", "air-1")
+                        .param("from", "2026-10-03T08:00:00Z"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bucketSeconds").value(300))
+                .andExpect(jsonPath("$.items[0].observedAt").value("2026-10-03T08:00:00Z"))
+                .andExpect(jsonPath("$.items[0].temperature").value(21.0))
+                .andExpect(jsonPath("$.items[0].humidity").value(55.0))
+                .andExpect(jsonPath("$.items[0].co2").value(500.0));
+    }
+
+    @Test
+    void environmentTrendRequiresFrom() throws Exception {
+        mockMvc.perform(get("/api/v1/rooms/living-room/environment-trend"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("bad_request"));
+    }
+
+    @Test
     void corsAllowsConfiguredOrigin() throws Exception {
         when(historyRepository.findEnvironmentReadings(
                 any(), any(), any(), any(), any(), anyInt(), anyInt()))

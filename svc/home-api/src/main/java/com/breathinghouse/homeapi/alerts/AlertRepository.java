@@ -132,11 +132,38 @@ public class AlertRepository {
     }
 
     public List<EnvironmentSnapshot> latestEnvironment(SensorType sensorType) {
+        String co2Match = """
+                  co2_row.sensor_type = latest.sensor_type
+                  AND co2_row.co2 IS NOT NULL
+                  AND (
+                    (latest.sensor_id IS NULL AND co2_row.sensor_id IS NULL)
+                    OR co2_row.sensor_id = latest.sensor_id
+                  )
+                  AND (
+                    (latest.room_id IS NULL AND co2_row.room_id IS NULL)
+                    OR co2_row.room_id = latest.room_id
+                  )""";
         String sql = """
-                SELECT room_id, sensor_id, sensor_type, temperature, humidity, co2, light, observed_at
+                SELECT latest.room_id, latest.sensor_id, latest.sensor_type,
+                       latest.temperature, latest.humidity,
+                       (
+                         SELECT co2_row.co2
+                         FROM environment.environment_reading co2_row
+                         WHERE %s
+                         ORDER BY co2_row.observed_at DESC, co2_row.id DESC
+                         LIMIT 1
+                       ) AS co2,
+                       latest.light, latest.observed_at,
+                       (
+                         SELECT co2_row.observed_at
+                         FROM environment.environment_reading co2_row
+                         WHERE %s
+                         ORDER BY co2_row.observed_at DESC, co2_row.id DESC
+                         LIMIT 1
+                       ) AS co2_observed_at
                 FROM (
                   SELECT room_id, sensor_id, sensor_type,
-                         temperature, humidity, co2, light, observed_at,
+                         temperature, humidity, light, observed_at,
                          ROW_NUMBER() OVER (
                            PARTITION BY COALESCE(sensor_id, ''),
                                         CASE WHEN sensor_id IS NULL
@@ -147,9 +174,9 @@ public class AlertRepository {
                   FROM environment.environment_reading
                   WHERE sensor_type = :sensorType
                 ) latest
-                WHERE row_number = 1
+                WHERE latest.row_number = 1
                   AND %s
-                """.formatted(CURRENT_ASSIGNMENT_FILTER);
+                """.formatted(co2Match, co2Match, CURRENT_ASSIGNMENT_FILTER);
         return jdbc.query(
                 sql,
                 new MapSqlParameterSource("sensorType", sensorType.name()),
@@ -161,7 +188,8 @@ public class AlertRepository {
                         nullableDouble(rs.getObject("humidity")),
                         nullableDouble(rs.getObject("co2")),
                         nullableDouble(rs.getObject("light")),
-                        rs.getTimestamp("observed_at").toInstant()));
+                        rs.getTimestamp("observed_at").toInstant(),
+                        nullableInstant(rs.getTimestamp("co2_observed_at"))));
     }
 
     public List<OccupancySnapshot> latestOccupancy(EventType eventType) {
@@ -445,7 +473,21 @@ public class AlertRepository {
             Double humidity,
             Double co2,
             Double light,
-            Instant observedAt) {
+            Instant observedAt,
+            Instant co2ObservedAt) {
+
+        /** CO₂ age matches {@code observedAt} when that field is left unset. */
+        public EnvironmentSnapshot(
+                String roomId,
+                String sensorId,
+                SensorType sensorType,
+                Double temperature,
+                Double humidity,
+                Double co2,
+                Double light,
+                Instant observedAt) {
+            this(roomId, sensorId, sensorType, temperature, humidity, co2, light, observedAt, null);
+        }
     }
 
     public record OccupancySnapshot(
